@@ -3,7 +3,11 @@ import type {PhotoEntry} from "../lib/photos.js";
 export interface PhotoSource {
     enumerate(
         roots: readonly string[],
-        options: {maxDepth: number; maxFiles: number},
+        options: {
+            maxDepth: number;
+            maxFiles: number;
+            isCancelled?: () => boolean;
+        },
     ): Promise<PhotoEntry[]>;
 }
 
@@ -13,6 +17,7 @@ interface PhotoSubscription {
     generation: number;
     maxDepth: number;
     maxFiles: number;
+    onError?: (error: unknown) => void;
 }
 
 export class PhotosService {
@@ -28,7 +33,11 @@ export class PhotosService {
     acquire(
         roots: readonly string[],
         listener: (entries: PhotoEntry[]) => void,
-        options: {maxDepth?: number; maxFiles?: number} = {},
+        options: {
+            maxDepth?: number;
+            maxFiles?: number;
+            onError?: (error: unknown) => void;
+        } = {},
     ): {release(): void} {
         if (this.destroyed) {
             throw new Error("PhotosService has been destroyed");
@@ -37,6 +46,7 @@ export class PhotosService {
             roots: [...roots],
             listener,
             generation: 1,
+            onError: options.onError,
             maxDepth: Math.max(0, Math.min(8, options.maxDepth ?? 2)),
             maxFiles: Math.max(1, Math.min(1000, options.maxFiles ?? 200)),
         };
@@ -69,6 +79,8 @@ export class PhotosService {
             const entries = await this.source.enumerate(subscription.roots, {
                 maxDepth: subscription.maxDepth,
                 maxFiles: subscription.maxFiles,
+                isCancelled: () =>
+                    this.destroyed || subscription.generation !== generation,
             });
             if (
                 this.destroyed ||
@@ -84,8 +96,12 @@ export class PhotosService {
                 subscription.generation === generation &&
                 this.subscriptions.has(subscription)
             ) {
-                this.onError(error);
-                subscription.listener([]);
+                if (subscription.onError) {
+                    subscription.onError(error);
+                } else {
+                    this.onError(error);
+                    subscription.listener([]);
+                }
             }
         }
     }

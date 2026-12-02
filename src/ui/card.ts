@@ -1,37 +1,23 @@
-import St from "gi://St";
-import type {Theme} from "../core/theme.js";
+import St from "./st.js";
+import type {StyleOverrides, Theme} from "../core/theme.js";
 
 export type GlassTier = 0 | 1;
 
-export interface CardOptions {
-    theme: Theme;
-    tier?: GlassTier;
-    style?: {
-        radius?: number;
-        opacity?: number | null;
-    };
-}
-
 export class Card {
-    readonly actor: InstanceType<typeof St.Widget>;
-    private readonly tier: GlassTier;
-    private readonly style: CardOptions["style"];
-
-    constructor(actor: InstanceType<typeof St.Widget>, options: CardOptions) {
-        this.actor = actor;
-        this.tier = options.tier ?? 0;
-        this.style = options.style;
-        this.applyTheme(options.theme);
+    constructor(readonly actor: InstanceType<typeof St.Widget>) {
+        actor.add_style_class_name("lm-card");
     }
 
-    applyTheme(theme: Theme): void {
-        this.actor.add_style_class_name?.("lm-card");
-        this.actor.add_style_class_name?.(`lm-card-tier-${this.tier}`);
+    applyTheme(
+        theme: Theme,
+        tier: GlassTier = 0,
+        style?: Partial<StyleOverrides>,
+    ): void {
+        const {border, text} = theme.palette;
+        this.actor.remove_style_class_name(`lm-card-tier-${1 - tier}`);
+        this.actor.add_style_class_name(`lm-card-tier-${tier}`);
         this.actor.set_style(
-            [
-                theme.styleFor(this.style),
-                `border-color: ${theme.palette.border};`,
-            ].join(" "),
+            `${theme.styleFor(style)} border-color: ${border}; color: ${text};`,
         );
     }
 
@@ -39,12 +25,3 @@ export class Card {
         this.actor.destroy();
     }
 }
-
-export const createCard = (options: CardOptions): Card => {
-    const actor = new St.Widget({
-        reactive: false,
-        can_focus: false,
-        style_class: "lm-card",
-    });
-    return new Card(actor, options);
-};

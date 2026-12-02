@@ -2,39 +2,43 @@
 
 Theme-aware desktop widgets for GNOME Shell.
 
-Lumen is a TypeScript-based GNOME Shell extension targeting GNOME
-Shell 48, 49, and 50. It provides a modular desktop widget framework
-with shared data services, responsive widget layouts, a native Libadwaita
-preferences application, real-time edit mode, and strict lifecycle cleanup.
+Lumen is a TypeScript extension for GNOME Shell 48–51. It provides themed
+desktop widgets, a layout editor, and native Libadwaita preferences. The
+current runtime baseline uses GNOME Shell 51 in an isolated session.
 
-## Included Widgets & Services
+See the [website source](website/) for screenshots and an installation guide,
+or build the [GitHub Pages preview](#github-pages).
 
-- **Clock**: Digital, analog, date, and world clocks with live format preview and time zone support.
-- **System**: CPU, RAM, storage, temperature, GPU (`nvidia-smi`), and network throughput statistics with ring gauges, sparklines, and hover popups.
-- **Weather**: Current conditions, forecast strips, and GWeather / GeoClue integration.
-- **Calendar**: Month grid, locale week start, today highlight, and calendar app integration.
-- **Battery**: UPower-powered device and peripheral status reporting with semantic colors.
-- **Media**: MPRIS player integration with cover art tinting and playback controls.
-- **Todo**: Todo.txt parser with Gio file monitoring, priority coloring, and project groupings.
-- **Photos**: Asynchronous folder enumeration and photo slide show viewer.
-- **Text / Note**: Static text with tokens (`{date}`, `{time}`, `{user}`, `{host}`, `{uptime}`) and live file reload.
-- **Timer / Pomodoro**: Countdown and pomodoro cycle timer with persistent state.
+## Widgets
+
+- **Clock** displays time, optional seconds and date, or configured world clocks.
+- **System** shows CPU, memory, and network readings as numbers, rings, bars, or sparklines.
+- **Calendar** shows the current month with navigation, week-start selection, and optional week numbers.
+- **Battery** shows system battery status from UPower and handles desktops without a battery.
+- **Todo** reads and updates todo.txt files with live monitoring.
+- **Text** displays inline text or follows a text file.
+- **Timer** runs a countdown and restores it after the extension reloads.
+- **Photos** lists recent image filenames from selected folders.
+
+Weather and Media are experimental and hidden from the Add menu. Existing
+instances show their availability state.
 
 ## Requirements
 
-- GNOME Shell 48, 49, or 50
+- GNOME Shell 48, 49, 50, or 51 (declared in `metadata.json`)
 - Node.js 20 or newer
 - npm
 - TypeScript toolchain dependencies (`npm install`)
 - `glib-compile-schemas` and `gnome-extensions` for building and packaging
-- GJS for unit tests
+- GJS and GNOME Shell for isolated runtime tests
+- `dbus-run-session` for `make nested`
 
 ## Development setup
 
 ```bash
 git clone https://github.com/gaurav7902/gnome-widgets.git
 cd gnome-widgets
-npm install
+npm ci
 ```
 
 Run the complete local checks:
@@ -45,6 +49,7 @@ npm run lint
 npm test
 npm run build
 npm run pack
+npm run verify-pack
 ```
 
 The package is compiled to:
@@ -54,6 +59,9 @@ build/gaurav7902@thegorav.xyz.shell-extension.zip
 ```
 
 ## Installing locally
+
+Use `make nested` and the [QA checklist](docs/qa.md) before enabling Lumen in
+your desktop session.
 
 Build, package, and install the extension bundle with:
 
@@ -69,16 +77,17 @@ gnome-extensions enable gaurav7902@thegorav.xyz
 
 ## Development commands
 
-| Command             | Purpose                                                                 |
-| ------------------- | ----------------------------------------------------------------------- |
-| `npm run build`     | Compile TypeScript, copy metadata and schemas, and build the stylesheet |
-| `npm run typecheck` | Run strict TypeScript checking without emitting files                   |
-| `npm run lint`      | Run ESLint and Stylelint                                                |
-| `npm run format`    | Format project files with Prettier                                      |
-| `npm test`          | Run the test harness                                                    |
-| `npm run pack`      | Create a GNOME Shell extension ZIP                                      |
-| `npm run nested`    | Build/install and launch a nested GNOME Shell where supported           |
-| `npm run logs`      | Follow GNOME Shell logs filtered to this extension                      |
+| Command              | Purpose                                                                 |
+| -------------------- | ----------------------------------------------------------------------- |
+| `npm run build`      | Compile TypeScript, copy metadata and schemas, and build the stylesheet |
+| `npm run typecheck`  | Run strict TypeScript checking without emitting files                   |
+| `npm run lint`       | Run ESLint and Stylelint                                                |
+| `npm run format`     | Format project files with Prettier                                      |
+| `npm test`           | Run the test harness                                                    |
+| `npm run pack`       | Create a GNOME Shell extension ZIP                                      |
+| `npm run site:build` | Build the website and its verified download in `build/site/`            |
+| `npm run nested`     | Build and launch a nested GNOME Shell with an isolated Lumen profile    |
+| `npm run logs`       | Follow GNOME Shell logs filtered to this extension                      |
 
 ## Project structure
 
@@ -92,7 +101,8 @@ src/ui/                Reusable shell UI components
 src/widgets/           Widget manifests and implementations
 schemas/               GSettings schemas
 scripts/               Build and test scripts
-styles/                CSS source files
+styles/                St CSS source files
+website/               GitHub Pages source
 docs/architecture.md   Architecture documentation
 docs/qa.md             Manual QA procedures
 ```
@@ -100,6 +110,25 @@ docs/qa.md             Manual QA procedures
 The implementation scope and milestone acceptance criteria are maintained in
 [implementationPlan.md](./implementationPlan.md). Agent and contribution
 workflow rules are in [AGENTS.md](./AGENTS.md).
+
+## GitHub Pages
+
+Preview the site and its download locally:
+
+```bash
+npm ci
+npm run site:build
+python3 -m http.server --bind 127.0.0.1 --directory build/site 8000
+```
+
+Open `http://127.0.0.1:8000/`. The Pages build includes a ZIP built and
+verified from the same checkout. Generated site output stays in `build/`.
+
+In the GitHub repository, select **Settings → Pages → Source → GitHub
+Actions**. The [Pages workflow](.github/workflows/pages.yml) runs on pushes
+to `main` and can also be run manually from the Actions tab. GitHub shows the
+deployed URL in **Settings → Pages** after a successful run.
+[GitHub Pages documentation](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages)
 
 ## Manual QA
 

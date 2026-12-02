@@ -21,8 +21,12 @@ const formatter = (
     try {
         return new Intl.DateTimeFormat(locale, options);
     } catch {
-        const {timeZone: _timeZone, ...withoutTimeZone} = options;
-        return new Intl.DateTimeFormat(locale, withoutTimeZone);
+        try {
+            return new Intl.DateTimeFormat(undefined, options);
+        } catch {
+            const {timeZone: _timeZone, ...withoutTimeZone} = options;
+            return new Intl.DateTimeFormat(undefined, withoutTimeZone);
+        }
     }
 };
 

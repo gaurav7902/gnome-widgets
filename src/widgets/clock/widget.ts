@@ -1,26 +1,21 @@
-import Clutter from "gi://Clutter";
-import GLib from "gi://GLib";
-import St from "gi://St";
+import Pango from "gi://Pango";
+import {gettext as _} from "resource:///org/gnome/shell/extensions/extension.js";
+import type {WidgetContext} from "../../core/registry.js";
 import type {WidgetInstanceConfig} from "../../lib/config.js";
 import {renderClockView, type ClockSizeClass} from "../../lib/clock.js";
+import type {TickSubscription} from "../../lib/ticker.js";
+import St from "../../ui/st.js";
+import {createWidgetFrame} from "../../ui/widget-frame.js";
+import {manifest} from "./manifest.js";
 
-const intervalFor = (config: Record<string, unknown>): number =>
-    config.showSeconds === true ? 1 : 60;
+const textSize: Record<ClockSizeClass, number> = {
+    compact: 23,
+    regular: 37,
+    large: 52,
+};
 
 export class ClockWidget {
-    readonly actor = new St.BoxLayout({
-        orientation: Clutter.Orientation.VERTICAL,
-        style_class: "lm-clock",
-    });
-    private readonly header = new St.BoxLayout({
-        orientation: Clutter.Orientation.HORIZONTAL,
-        style_class: "lm-widget-header",
-    });
-    private readonly icon = new St.Icon({
-        icon_name: "preferences-system-time-symbolic",
-        style_class: "lm-widget-icon",
-    });
-    private readonly caption = new St.Label({style_class: "lm-clock-caption"});
+    private readonly frame;
     private readonly primary = new St.Label({style_class: "lm-clock-primary"});
     private readonly secondary = new St.Label({
         style_class: "lm-clock-secondary",
@@ -28,48 +23,57 @@ export class ClockWidget {
     private readonly tertiary = new St.Label({
         style_class: "lm-clock-tertiary",
     });
-    private timerId: number | null = null;
+    private subscription: TickSubscription | null = null;
+    private interval = 0;
     private config: WidgetInstanceConfig;
     private sizeClass: ClockSizeClass = "regular";
-    private destroyed = false;
 
-    constructor(config: WidgetInstanceConfig) {
-        this.config = config;
-        this.caption.set_text("Clock");
-        this.header.add_child(this.icon);
-        this.header.add_child(this.caption);
-        this.actor.add_child(this.header);
-        this.actor.add_child(this.primary);
-        this.actor.add_child(this.secondary);
-        this.actor.add_child(this.tertiary);
+    constructor(private readonly context: WidgetContext) {
+        this.config = context.config;
+        this.frame = createWidgetFrame({
+            theme: context.theme,
+            style: this.config.style,
+            title: _(manifest.label),
+            icon: manifest.icon,
+            className: "lm-clock",
+        });
+        for (const label of [this.primary, this.secondary, this.tertiary]) {
+            label.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+            this.frame.body.add_child(label);
+        }
+        this.update(this.config);
     }
 
-    enable(): void {
-        this.render(Date.now());
-        this.restartTimer();
+    get actor() {
+        return this.frame.root;
     }
 
     update(config: WidgetInstanceConfig): void {
-        if (this.destroyed) {
-            return;
-        }
         this.config = config;
+        this.frame.updateStyle(config.style);
+        const interval = config.config.showSeconds === true ? 1000 : 60_000;
+        if (interval !== this.interval) {
+            this.subscription?.release();
+            this.interval = interval;
+            this.subscription = this.context.ticker.acquire(
+                interval,
+                (timestamp) => this.render(timestamp),
+            );
+        }
         this.render(Date.now());
-        this.restartTimer();
     }
 
     setSizeClass(sizeClass: ClockSizeClass): void {
-        this.sizeClass = sizeClass;
-        this.render(Date.now());
+        if (sizeClass !== this.sizeClass) {
+            this.sizeClass = sizeClass;
+            this.render(Date.now());
+        }
     }
 
     destroy(): void {
-        if (this.destroyed) {
-            return;
-        }
-        this.destroyed = true;
-        this.stopTimer();
-        this.actor.destroy();
+        this.subscription?.release();
+        this.subscription = null;
+        this.frame.destroy();
     }
 
     private render(timestamp: number): void {
@@ -78,41 +82,24 @@ export class ClockWidget {
             this.sizeClass,
             this.config.config,
         );
-        this.primary.set_text(view.primary);
-        this.secondary.set_text(view.secondary ?? "");
-        this.tertiary.set_text(view.tertiary ?? "");
-    }
-
-    private restartTimer(): void {
-        this.stopTimer();
-        this.timerId = GLib.timeout_add_seconds(
-            GLib.PRIORITY_DEFAULT,
-            intervalFor(this.config.config),
-            () => {
-                if (this.destroyed) {
-                    this.timerId = null;
-                    return GLib.SOURCE_REMOVE;
-                }
-                this.render(Date.now());
-                return GLib.SOURCE_CONTINUE;
-            },
+        const size =
+            view.mode === "world"
+                ? Math.min(24, textSize[this.sizeClass])
+                : view.showSeconds && this.sizeClass === "compact"
+                  ? 18
+                  : textSize[this.sizeClass];
+        this.primary.set_style(
+            `font-size: ${Math.round(size * this.config.style.textScale)}px;`,
         );
-    }
-
-    private stopTimer(): void {
-        if (this.timerId !== null) {
-            GLib.Source.remove(this.timerId);
-            this.timerId = null;
-        }
+        this.primary.set_text(view.primary);
+        this.secondary.visible =
+            this.sizeClass !== "compact" && view.secondary !== null;
+        this.secondary.set_text(view.secondary ?? "");
+        this.tertiary.visible =
+            this.sizeClass === "large" && view.tertiary !== null;
+        this.tertiary.set_text(view.tertiary ?? "");
     }
 }
 
-export const create = ({
-    config,
-}: {
-    config: WidgetInstanceConfig;
-}): ClockWidget => {
-    const widget = new ClockWidget(config);
-    widget.enable();
-    return widget;
-};
+export const create = (context: WidgetContext): ClockWidget =>
+    new ClockWidget(context);

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {
     contrastRatio,
+    Theme,
     presetPalette,
     validateStyleOverrides,
 } from "../dist/core/theme.js";
@@ -38,3 +39,37 @@ assert.deepEqual(style, {
     palette: null,
 });
 console.log("theme tests passed");
+
+const themed = new Theme("light", undefined, "system", undefined, {
+    radius: 27,
+    opacity: 0.6,
+});
+assert.equal(
+    themed.styleFor(),
+    "background-color: rgba(255, 255, 255, 0.6); border-radius: 27px;",
+);
+assert.match(themed.styleFor({radius: 12}), /rgba\(255, 255, 255, 0.6\).*12px/);
+assert.equal(new Theme("dark", undefined, "nord").palette.accent, "#88c0d0");
+assert.equal(
+    new Theme("dark", "red", "nord").palette.accent,
+    accentFor("red").value,
+);
+
+for (const name of [
+    "blue",
+    "teal",
+    "green",
+    "yellow",
+    "orange",
+    "red",
+    "pink",
+    "purple",
+    "slate",
+    "brown",
+]) {
+    const palette = new Theme("light", name).palette;
+    assert.ok(
+        contrastRatio(palette.accentText, palette.accent) >= 4.5,
+        name + " accent text",
+    );
+}

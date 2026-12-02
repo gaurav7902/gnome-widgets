@@ -11,9 +11,12 @@ export class SharedTicker {
     private readonly intervals = new Map<number, Set<(now: number) => void>>();
     private readonly due = new Map<number, number>();
     private timer: number | null = null;
-    private activeInterval = 0;
 
-    constructor(private readonly scheduler: TickScheduler) {}
+    constructor(
+        private readonly scheduler: TickScheduler,
+        private readonly onError: (error: unknown) => void = (error) =>
+            console.warn(String(error)),
+    ) {}
 
     acquire(
         intervalMs: number,
@@ -27,8 +30,8 @@ export class SharedTicker {
             const now = Date.now();
             this.due.set(
                 interval,
-                interval === 1000
-                    ? now + (1000 - (now % 1000))
+                interval === 1000 || interval === 60_000
+                    ? now + (interval - (now % interval))
                     : now + interval,
             );
         }
@@ -64,14 +67,10 @@ export class SharedTicker {
             this.scheduler.cancel(this.timer);
             this.timer = null;
         }
-        const next = [...this.intervals.keys()].sort((a, b) => a - b)[0];
-        if (next === undefined) {
-            this.activeInterval = 0;
+        if (this.due.size === 0) {
             return;
         }
-        this.activeInterval = next;
-        const now = Date.now();
-        const delay = next === 1000 ? 1000 - (now % 1000) : next;
+        const delay = Math.max(1, Math.min(...this.due.values()) - Date.now());
         this.timer = this.scheduler.schedule(delay, () => {
             this.timer = null;
             const tick = Date.now();
@@ -88,7 +87,11 @@ export class SharedTicker {
                                 ),
                     );
                     for (const callback of callbacks) {
-                        callback(tick);
+                        try {
+                            callback(tick);
+                        } catch (error) {
+                            this.onError(error);
+                        }
                     }
                 }
             }

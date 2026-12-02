@@ -17,7 +17,7 @@ export class PreferencesModel {
     }
 
     selectProfile(profileId: string): boolean {
-        if (!this.config.profiles[profileId]) {
+        if (!Object.hasOwn(this.config.profiles, profileId)) {
             return false;
         }
         this.config = {...this.config, activeProfile: profileId};
@@ -26,7 +26,7 @@ export class PreferencesModel {
 
     createProfile(profileId: string, name = profileId): boolean {
         const id = profileId.trim();
-        if (!id || this.config.profiles[id]) {
+        if (!id || Object.hasOwn(this.config.profiles, id)) {
             return false;
         }
         const template = this.config.profiles[this.config.activeProfile];
@@ -51,7 +51,7 @@ export class PreferencesModel {
     removeProfile(profileId: string): boolean {
         if (
             profileId === this.config.activeProfile ||
-            !this.config.profiles[profileId] ||
+            !Object.hasOwn(this.config.profiles, profileId) ||
             Object.keys(this.config.profiles).length <= 1
         ) {
             return false;

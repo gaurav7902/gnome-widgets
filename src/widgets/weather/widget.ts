@@ -1,82 +1,21 @@
-import Clutter from "gi://Clutter";
-import St from "gi://St";
-import type {WidgetInstanceConfig} from "../../lib/config.js";
+import {gettext as _} from "resource:///org/gnome/shell/extensions/extension.js";
+import type {WidgetContext, WidgetInstance} from "../../core/registry.js";
+import St from "../../ui/st.js";
+import {createWidgetFrame} from "../../ui/widget-frame.js";
+import {manifest} from "./manifest.js";
 
-export class WeatherWidget {
-    readonly actor = new St.BoxLayout({
-        orientation: Clutter.Orientation.VERTICAL,
-        style_class: "lm-weather",
+export function create({theme, config}: WidgetContext): WidgetInstance {
+    const frame = createWidgetFrame({
+        theme,
+        style: config.style,
+        title: _(manifest.label),
+        icon: manifest.icon,
+        className: "lm-weather",
     });
-    private readonly header = new St.BoxLayout({
-        orientation: Clutter.Orientation.HORIZONTAL,
-        style_class: "lm-widget-header",
-    });
-    private readonly icon = new St.Icon({
-        icon_name: "weather-clear-symbolic",
-        style_class: "lm-widget-icon",
-    });
-    private readonly caption = new St.Label({
-        style_class: "lm-weather-caption",
-    });
-    private readonly tempLabel = new St.Label({
-        style_class: "lm-weather-temp",
-    });
-    private readonly summaryLabel = new St.Label({
-        style_class: "lm-weather-summary",
-    });
-    private readonly locationLabel = new St.Label({
-        style_class: "lm-weather-location",
-    });
-    private destroyed = false;
-
-    constructor(_config: WidgetInstanceConfig) {
-        this.caption.set_text("Weather");
-        this.header.add_child(this.icon);
-        this.header.add_child(this.caption);
-        this.actor.add_child(this.header);
-
-        const content = new St.BoxLayout({
-            orientation: Clutter.Orientation.VERTICAL,
-            style_class: "lm-weather-content",
-        });
-        content.add_child(this.tempLabel);
-        content.add_child(this.summaryLabel);
-        content.add_child(this.locationLabel);
-        this.actor.add_child(content);
-
-        this.tempLabel.set_text("--°");
-        this.summaryLabel.set_text("Weather unavailable");
-        this.locationLabel.set_text("GNOME Weather");
-    }
-
-    update(_config: WidgetInstanceConfig): void {}
-
-    updateWeather(data: {
-        temp?: string;
-        summary?: string;
-        location?: string;
-        icon?: string;
-    }): void {
-        if (this.destroyed) {
-            return;
-        }
-        if (data.temp) this.tempLabel.set_text(data.temp);
-        if (data.summary) this.summaryLabel.set_text(data.summary);
-        if (data.location) this.locationLabel.set_text(data.location);
-        if (data.icon) this.icon.set_icon_name(data.icon);
-    }
-
-    destroy(): void {
-        if (this.destroyed) {
-            return;
-        }
-        this.destroyed = true;
-        this.actor.destroy();
-    }
+    frame.body.add_child(new St.Label({text: _("Weather unavailable")}));
+    return {
+        actor: frame.root,
+        update: (next) => frame.updateStyle(next.style),
+        destroy: () => frame.destroy(),
+    };
 }
-
-export const create = ({
-    config,
-}: {
-    config: WidgetInstanceConfig;
-}): WeatherWidget => new WeatherWidget(config);

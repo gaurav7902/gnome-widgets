@@ -12,7 +12,10 @@ const accents: Record<string, Accent> = {
     orange: {name: "orange", value: "#ff7800", text: "#ffffff"},
     red: {name: "red", value: "#e01b24", text: "#ffffff"},
     purple: {name: "purple", value: "#9141ac", text: "#ffffff"},
+    pink: {name: "pink", value: "#d56199", text: "#241f31"},
+    slate: {name: "slate", value: "#6f8396", text: "#ffffff"},
+    brown: {name: "brown", value: "#b39169", text: "#241f31"},
 };
 
 export const accentFor = (name: string | null | undefined): Accent =>
-    accents[name ?? "blue"] ?? accents.blue;
+    name && Object.hasOwn(accents, name) ? accents[name] : accents.blue;

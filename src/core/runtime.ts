@@ -1,40 +1,24 @@
-import type {LumenConfig, WidgetInstanceConfig} from "../lib/config.js";
+import type {WidgetInstanceConfig} from "../lib/config.js";
+import {RateLimitedLogger} from "./log.js";
+import {Signals} from "./lifecycle.js";
 import {ConfigStore, type SettingsAdapter} from "./store.js";
 import {Canvas} from "./canvas.js";
 import {WidgetRegistry, type WidgetInstance} from "./registry.js";
 import {EditModeIntegration} from "./edit-integration.js";
 import {widgetDefinitions} from "../widgets/index.js";
+import {sizeClassForRect, type Rect, type WorkArea} from "../lib/layout.js";
+import type {WidgetTheme} from "./theme-service.js";
 import {
-    collides,
-    normalisedToPixels,
-    pixelsToNormalised,
-    rectFromAnchor,
-    clampRect,
-    type Rect,
-    type WorkArea,
-} from "../lib/layout.js";
-import {arrangeWidgets, findFreeSlot} from "../lib/arrange.js";
+    resetWidgetRects,
+    widgetPlacement,
+    widgetRect,
+} from "../lib/widget-layout.js";
+import {EditModeSync} from "../lib/edit-mode-sync.js";
+import {findFreeSlot} from "../lib/arrange.js";
 import type {EditableWidget} from "./editmode.js";
 import GLib from "gi://GLib";
 import {SharedTicker, type TickScheduler} from "../lib/ticker.js";
-import {GioFileReader} from "../services/gio-reader.js";
-import {
-    GioFileContentReader,
-    GioFileMonitor,
-} from "../services/gio-file-content.js";
-import {
-    FileContentService,
-    type FileContentReader,
-} from "../services/file-content.js";
-import {PhotosService} from "../services/photos.js";
-import {GioPhotoSource} from "../services/gio-photos.js";
-import {UPowerBatteryService} from "../services/upower.js";
-import {createUPowerService} from "../services/gio-upower.js";
-import {
-    SYSTEM_METRICS,
-    SystemStatsService,
-    type MetricSubscription,
-} from "../services/sysstats.js";
+import {WidgetSources} from "./widget-sources.js";
 
 export interface RuntimeSettings extends SettingsAdapter {
     get_boolean(key: string): boolean;
@@ -48,48 +32,33 @@ export class WidgetRuntime {
     private readonly registry: WidgetRegistry;
     private readonly instances = new Map<string, WidgetInstance>();
     private readonly editMode: EditModeIntegration;
-    private unsubscribe: (() => void) | null = null;
-    private unsubscribeRelayout: (() => void) | null = null;
-    private settingsSignal: number | null = null;
-    private editModeSignal: number | null = null;
-    private lockLayoutSignal: number | null = null;
-    private stats: SystemStatsService | null = null;
-    private files: FileContentService | null = null;
-    private photos: PhotosService | null = null;
-    private battery: UPowerBatteryService | null = null;
-    private readonly metricSubscriptions = new Map<
-        string,
-        MetricSubscription[]
-    >();
-    private readonly fileSubscriptions = new Map<string, {release(): void}>();
-    private readonly photoSubscriptions = new Map<string, {release(): void}>();
-    private readonly batterySubscriptions = new Map<
-        string,
-        {release(): void}
-    >();
+    private readonly signals = new Signals();
+    private readonly logger = new RateLimitedLogger();
+    private ticker: SharedTicker | null = null;
+    private sources: WidgetSources | null = null;
+    private readonly instanceTypes = new Map<string, string>();
     private destroyed = false;
-    private lastEditState: {
-        editMode: boolean;
-        locked: boolean;
-        widgetIds: string;
-    } | null = null;
+    private readonly editModeSync = new EditModeSync();
 
     constructor(
         private readonly canvas: Canvas,
         private readonly settings: RuntimeSettings,
+        private readonly theme: WidgetTheme,
     ) {
         this.store = new ConfigStore(settings);
         this.registry = new WidgetRegistry(widgetDefinitions, (error, type) =>
             console.warn(`Unable to create ${type}: ${String(error)}`),
         );
-        this.editMode = new EditModeIntegration(() => this.canvas.workArea, {
-            save: (widgets) => {
-                this.commitEditModeChanges(widgets);
-                this.storeSettings().set_boolean("edit-mode", false);
+        this.editMode = new EditModeIntegration(
+            () => this.canvas.workArea,
+            {
+                commit: (widgets) => this.commitEditModeChanges(widgets),
+                preview: (widgets) => this.previewEditModeChanges(widgets),
+                close: () => this.settings.set_boolean("edit-mode", false),
+                defaultLayout: () => this.defaultLayoutSnapshot(),
             },
-            cancel: () => this.storeSettings().set_boolean("edit-mode", false),
-            defaultLayout: () => this.defaultLayoutSnapshot(),
-        });
+            this.theme,
+        );
     }
 
     enable(): void {
@@ -97,55 +66,41 @@ export class WidgetRuntime {
         const scheduler: TickScheduler = {
             schedule: (delayMs, callback) =>
                 GLib.timeout_add(GLib.PRIORITY_DEFAULT, delayMs, () => {
-                    callback();
+                    this.logger.guard("runtime-ticker", callback);
                     return GLib.SOURCE_REMOVE;
                 }),
             cancel: (id) => GLib.Source.remove(id),
         };
-        this.stats = new SystemStatsService(
-            new GioFileReader(),
-            new SharedTicker(scheduler),
+        this.ticker = new SharedTicker(scheduler, (error) =>
+            this.logger.warn("ticker-listener", String(error)),
         );
-        this.battery = createUPowerService();
-        const fileReader: FileContentReader = new GioFileContentReader();
-        this.files = new FileContentService(fileReader, new GioFileMonitor());
-        this.photos = new PhotosService(new GioPhotoSource());
-        this.unsubscribeRelayout = this.canvas.subscribeRelayout(() => {
-            this.relayoutInstances();
+        this.sources = new WidgetSources(this.ticker);
+        this.signals.add({
+            disconnect: this.canvas.subscribeRelayout(() => {
+                this.relayoutInstances();
+                this.syncEditMode(true);
+            }),
         });
-        this.unsubscribe = this.store.subscribeDiff((diff) => {
-            void this.applyDiff(diff).catch((error) => {
-                console.warn(`Unable to apply widget changes: ${String(error)}`);
-            });
+        this.signals.add({
+            disconnect: this.store.subscribeDiff((diff) => {
+                void this.applyDiff(diff).catch((error) => {
+                    this.logger.warn("runtime-update", String(error));
+                });
+            }),
         });
-        this.settingsSignal = this.storeSettings().connect(
-            "changed::profiles-json",
-            () => {
-                const json = this.storeSettings().get_string("profiles-json");
-                if (this.store.shouldIgnoreReload(json)) {
-                    return;
-                }
-                this.store.load();
-                void this.reconcile(this.store.value)
-                    .then(() => this.syncEditMode())
-                    .catch((error) => {
-                        console.warn(`Unable to reload widgets: ${String(error)}`);
-                    });
-            },
-        );
-        this.editModeSignal = this.storeSettings().connect(
-            "changed::edit-mode",
-            () => {
-                this.syncEditMode();
-            },
-        );
-        this.lockLayoutSignal = this.storeSettings().connect(
-            "changed::lock-layout",
-            () => {
-                this.syncEditMode();
-            },
-        );
-        void this.reconcile(this.store.value)
+        this.connectSetting("changed::profiles-json", () => {
+            if (!this.store.reloadIfChanged()) {
+                return;
+            }
+            void this.reconcile()
+                .then(() => this.syncEditMode(true))
+                .catch((error) =>
+                    this.logger.warn("runtime-reload", String(error)),
+                );
+        });
+        this.connectSetting("changed::edit-mode", () => this.syncEditMode());
+        this.connectSetting("changed::lock-layout", () => this.syncEditMode());
+        void this.reconcile()
             .then(() => this.syncEditMode())
             .catch((error) => {
                 console.warn(`Unable to create widgets: ${String(error)}`);
@@ -158,93 +113,50 @@ export class WidgetRuntime {
             return;
         }
         this.destroyed = true;
-        if (this.editModeSignal !== null) {
-            this.storeSettings().disconnect(this.editModeSignal);
-            this.editModeSignal = null;
-        }
-        if (this.lockLayoutSignal !== null) {
-            this.storeSettings().disconnect(this.lockLayoutSignal);
-            this.lockLayoutSignal = null;
-        }
-        if (this.settingsSignal !== null) {
-            this.storeSettings().disconnect(this.settingsSignal);
-            this.settingsSignal = null;
-        }
+        this.signals.disconnectAll();
         this.editMode.destroy();
-        this.unsubscribe?.();
-        this.unsubscribe = null;
-        this.unsubscribeRelayout?.();
-        this.unsubscribeRelayout = null;
-        for (const instance of this.instances.values()) {
-            instance.destroy();
+        for (const id of this.instances.keys()) {
+            this.logger.guard("runtime-destroy-widget", () =>
+                this.destroyInstance(id),
+            );
         }
-        this.instances.clear();
-        for (const subscriptions of this.metricSubscriptions.values()) {
-            for (const subscription of subscriptions) {
-                subscription.release();
-            }
-        }
-        this.metricSubscriptions.clear();
-        this.stats?.destroy();
-        this.stats = null;
-        for (const subscription of this.fileSubscriptions.values()) {
-            subscription.release();
-        }
-        this.fileSubscriptions.clear();
-        this.files?.destroy();
-        this.files = null;
-        for (const subscription of this.photoSubscriptions.values()) {
-            subscription.release();
-        }
-        this.photoSubscriptions.clear();
-        this.photos?.destroy();
-        this.photos = null;
-        for (const subscription of this.batterySubscriptions.values()) {
-            subscription.release();
-        }
-        this.batterySubscriptions.clear();
-        this.battery?.destroy();
-        this.battery = null;
         this.store.destroy();
+        this.sources?.destroy();
+        this.ticker?.destroy();
     }
 
     resetLayout(): void {
         if (this.destroyed) {
             return;
         }
-        this.commitEditModeChanges(this.defaultLayoutSnapshot());
+        const layout = this.defaultLayoutSnapshot();
+        this.commitEditModeChanges(layout);
+        if (this.settings.get_boolean("edit-mode")) {
+            this.syncEditMode(true);
+        }
     }
 
     private defaultLayoutSnapshot(): EditableWidget[] {
-        const profile =
-            this.store.value.profiles[this.store.value.activeProfile];
-        if (!profile) {
-            return [];
-        }
+        const widgets = this.activeWidgets();
         const area = this.canvas.workArea;
-        const items = profile.widgets.map((widget) => {
-            const def = this.registry.getDefinition(widget.type);
-            return {
-                id: widget.id,
-                size: def?.manifest.defaultSize ?? widget.size,
-                minSize: def?.manifest.minSize,
-            };
-        });
-        const {placed, overflow} = arrangeWidgets(items, area);
-        const placedMap = new Map(
-            [...placed, ...overflow].map(({id, rect}) => [id, rect]),
+        const locked = this.settings.get_boolean("lock-layout");
+        const lockedIds = new Set(
+            widgets.filter((widget) => widget.locked).map(({id}) => id),
         );
-        return profile.widgets.map((widget) => {
-            const rect = clampRect(
-                placedMap.get(widget.id) ?? this.rectForConfig(widget, area),
-                area,
-            );
+        return resetWidgetRects(
+            widgets,
+            area,
+            (type) => this.registry.getDefinition(type)?.manifest,
+        ).map((item) => {
+            const config = widgets.find(({id}) => id === item.id);
+            const manifest = config
+                ? this.registry.getDefinition(config.type)?.manifest
+                : undefined;
             return {
-                id: widget.id,
-                rect: {...rect},
-                locked:
-                    this.storeSettings().get_boolean("lock-layout") ||
-                    widget.locked,
+                ...item,
+                locked: locked || lockedIds.has(item.id),
+                minSize: manifest?.minSize,
+                resizable: manifest?.resizable,
             };
         });
     }
@@ -253,100 +165,53 @@ export class WidgetRuntime {
         if (this.destroyed) {
             return;
         }
-        const profile =
-            this.store.value.profiles[this.store.value.activeProfile];
-        if (!profile) {
+        const manifest = this.registry.getDefinition(type)?.manifest;
+        if (!manifest) {
             return;
         }
-        const existingIds = new Set(profile.widgets.map(({id}) => id));
-        let number = profile.widgets.length + 1;
-        let id = `${type}-${number}`;
-        while (existingIds.has(id)) {
-            number += 1;
-            id = `${type}-${number}`;
-        }
-        const def = this.registry.getDefinition(type);
-        const defaultSize = def?.manifest.defaultSize ?? {w: 320, h: 150};
-
-        const workArea = this.canvas.workArea;
-        const existingRects = profile.widgets.map((widget) =>
-            this.rectForConfig(widget, workArea),
-        );
-        const pos = findFreeSlot(existingRects, defaultSize, workArea);
-
-        this.store.update((current) => {
-            const active = current.profiles[current.activeProfile];
-            if (!active) {
-                return current;
+        const size = manifest.defaultSize ?? {w: 320, h: 150};
+        this.updateWidgets((widgets) => {
+            const existingIds = new Set(widgets.map(({id}) => id));
+            let number = widgets.length + 1;
+            while (existingIds.has(`${type}-${number}`)) {
+                number += 1;
             }
-            const widget: WidgetInstanceConfig = {
-                id,
-                type,
-                enabled: true,
-                locked: false,
-                anchor: "top-left",
-                pos,
-                size: defaultSize,
-                style: {textScale: 1, radius: 20, opacity: null, palette: null},
-                config: {},
-            };
-            return {
-                ...current,
-                profiles: {
-                    ...current.profiles,
-                    [current.activeProfile]: {
-                        ...active,
-                        widgets: [...active.widgets, widget],
+            const area = this.canvas.workArea;
+            const occupied = widgets
+                .filter((widget) => widget.enabled)
+                .map((widget) => this.rectForConfig(widget, area));
+            return [
+                ...widgets,
+                {
+                    id: `${type}-${number}`,
+                    type,
+                    enabled: true,
+                    locked: false,
+                    anchor: "top-left",
+                    pos: findFreeSlot(occupied, size, area),
+                    size,
+                    style: {
+                        textScale: 1,
+                        radius: 20,
+                        opacity: null,
+                        palette: null,
                     },
+                    config: {},
                 },
-            };
+            ];
         });
-        this.store.save();
     }
 
-    private findFreePosition(
-        widgets: readonly WidgetInstanceConfig[],
-        size: {w: number; h: number},
-        workArea: WorkArea,
-    ): {x: number; y: number} {
-        const occupied = widgets.map((widget) =>
-            this.rectForConfig(widget, workArea),
+    private connectSetting(name: string, action: () => void): void {
+        const id = this.settings.connect(name, () =>
+            this.logger.guard(name, action),
         );
-        const gap = 16;
-        const columns = Math.max(
-            1,
-            Math.floor((workArea.w - gap) / (size.w + gap)),
-        );
-        const rows = Math.max(
-            1,
-            Math.floor((workArea.h - gap) / (size.h + gap)),
-        );
-        for (let index = 0; index < columns * rows; index += 1) {
-            const column = index % columns;
-            const row = Math.floor(index / columns);
-            const rect: Rect = {
-                x: workArea.x + gap + column * (size.w + gap),
-                y: workArea.y + gap + row * (size.h + gap),
-                ...size,
-            };
-            if (!occupied.some((other) => collides(rect, [other], gap))) {
-                return {
-                    x: Math.min(
-                        1,
-                        Math.max(0, (rect.x - workArea.x) / workArea.w),
-                    ),
-                    y: Math.min(
-                        1,
-                        Math.max(0, (rect.y - workArea.y) / workArea.h),
-                    ),
-                };
-            }
-        }
-        return {x: 0.05, y: 0.05};
-    }
-
-    private storeSettings(): RuntimeSettings {
-        return this.settings;
+        this.signals.add({
+            disconnect: () =>
+                this.logger.guard("runtime-disconnect", () =>
+                    this.settings.disconnect(id),
+                ),
+        });
     }
 
     private async applyDiff(diff: {
@@ -354,50 +219,44 @@ export class WidgetRuntime {
         updated: string[];
         removed: string[];
     }): Promise<void> {
-        const widgets = this.activeWidgets();
-        for (const id of diff.removed) {
-            this.destroyInstance(id);
-        }
-        for (const id of [...diff.added, ...diff.updated]) {
-            const config = widgets.find((widget) => widget.id === id);
-            if (!config || !config.enabled) {
-                this.destroyInstance(id);
-                continue;
-            }
-            if (diff.updated.includes(id)) {
-                this.instances.get(id)?.update(config);
-                const actor = this.instances.get(id)?.actor;
-                if (actor) {
-                    this.layoutInstance(actor, config);
-                }
-            } else {
-                await this.createInstance(config);
-            }
+        for (const id of [...diff.removed, ...diff.added, ...diff.updated]) {
+            await this.applyWidget(id);
         }
         this.syncEditMode();
     }
 
-    private async reconcile(config: LumenConfig): Promise<void> {
-        const desired = new Map(
-            this.activeWidgets()
-                .filter(({enabled}) => enabled)
-                .map((widget) => [widget.id, widget]),
-        );
-        for (const [id] of this.instances) {
-            if (!desired.has(id)) {
-                this.destroyInstance(id);
-            }
+    private async reconcile(): Promise<void> {
+        const ids = new Set([
+            ...this.instances.keys(),
+            ...this.activeWidgets().map(({id}) => id),
+        ]);
+        for (const id of ids) {
+            await this.applyWidget(id);
         }
-        for (const widget of desired.values()) {
-            if (this.instances.has(widget.id)) {
-                this.instances.get(widget.id)?.update(widget);
-                const actor = this.instances.get(widget.id)?.actor;
-                if (actor) {
-                    this.layoutInstance(actor, widget);
-                }
-            } else {
-                await this.createInstance(widget);
-            }
+    }
+
+    private async applyWidget(id: string): Promise<void> {
+        if (this.destroyed) {
+            return;
+        }
+        const config = this.activeWidgets().find((widget) => widget.id === id);
+        if (!config?.enabled) {
+            this.destroyInstance(id);
+            return;
+        }
+        let instance = this.instances.get(id);
+        if (instance && this.instanceTypes.get(id) !== config.type) {
+            this.destroyInstance(id);
+            instance = undefined;
+        }
+        if (!instance) {
+            await this.createInstance(config);
+            return;
+        }
+        instance.update(config);
+        this.sources?.configure(instance, config);
+        if (instance.actor) {
+            this.layoutInstance(instance, config);
         }
     }
 
@@ -409,94 +268,88 @@ export class WidgetRuntime {
     }
 
     private async createInstance(config: WidgetInstanceConfig): Promise<void> {
-        const instance = await this.registry.create(config.type, {
-            id: config.id,
-            config,
-        });
-        if (this.destroyed || !instance) {
-            instance?.destroy();
+        if (this.destroyed || !this.ticker || this.instances.has(config.id)) {
             return;
         }
+        const id = config.id;
+        let created: WidgetInstance | null = null;
+        const instance = await this.registry.create(
+            config.type,
+            {
+                id,
+                config,
+                theme: this.theme,
+                ticker: this.ticker,
+                saveConfig: (patch) => {
+                    if (
+                        !this.destroyed &&
+                        created &&
+                        this.instances.get(id) === created
+                    ) {
+                        this.updateWidgets((widgets) =>
+                            widgets.map((widget) =>
+                                widget.id === id
+                                    ? {
+                                          ...widget,
+                                          config: {...widget.config, ...patch},
+                                      }
+                                    : widget,
+                            ),
+                        );
+                    }
+                },
+            },
+            () => !this.destroyed,
+        );
+        if (!instance) {
+            return;
+        }
+        const current = this.activeWidgets().find(({id}) => id === config.id);
+        if (
+            this.destroyed ||
+            !current?.enabled ||
+            current.type !== config.type ||
+            this.instances.has(config.id)
+        ) {
+            instance.destroy();
+            return;
+        }
+        if (current !== config) {
+            instance.update(current);
+            config = current;
+        }
+        created = instance;
         this.instances.set(config.id, instance);
+        this.instanceTypes.set(config.id, config.type);
         if (instance.actor) {
             this.canvas.addChild(instance.actor);
-            this.layoutInstance(instance.actor, config);
-            if (this.storeSettings().get_boolean("edit-mode")) {
-                this.editMode.registerWidget(config.id, instance.actor, config);
-            }
+            this.layoutInstance(instance, config);
         }
-        if (instance.updateSnapshot && this.stats) {
-            const subscriptions = SYSTEM_METRICS.map((metric) =>
-                this.stats!.acquire(metric, (snapshot) => {
-                    instance.updateSnapshot?.(snapshot);
-                }),
-            );
-            this.metricSubscriptions.set(config.id, subscriptions);
-        }
-        const filePath = this.filePathFor(config);
-        if (instance.updateContents && this.files && filePath) {
-            const subscription = this.files.acquire(filePath, (contents) => {
-                instance.updateContents?.(contents);
-            });
-            this.fileSubscriptions.set(config.id, subscription);
-        }
-        const photoRoots = this.photoRootsFor(config);
-        if (instance.updateEntries && this.photos && photoRoots.length > 0) {
-            const subscription = this.photos.acquire(photoRoots, (entries) => {
-                instance.updateEntries?.(entries);
-            });
-            this.photoSubscriptions.set(config.id, subscription);
-        }
-        if (instance.updateBattery && this.battery) {
-            const subscription = this.battery.acquire((snapshot) => {
-                instance.updateBattery?.(snapshot);
-            });
-            this.batterySubscriptions.set(config.id, subscription);
-        }
+        this.sources?.configure(instance, config);
     }
 
     private destroyInstance(id: string): void {
         const instance = this.instances.get(id);
-        if (!instance) {
-            return;
-        }
-        this.editMode.unregisterWidget(id);
-        instance.destroy();
-        for (const subscription of this.metricSubscriptions.get(id) ?? []) {
-            subscription.release();
-        }
-        this.metricSubscriptions.delete(id);
-        this.fileSubscriptions.get(id)?.release();
-        this.fileSubscriptions.delete(id);
-        this.photoSubscriptions.get(id)?.release();
-        this.photoSubscriptions.delete(id);
-        this.batterySubscriptions.get(id)?.release();
-        this.batterySubscriptions.delete(id);
         this.instances.delete(id);
+        this.instanceTypes.delete(id);
+        this.sources?.release(id);
+        instance?.destroy();
     }
 
     private layoutInstance(
-        actor: NonNullable<WidgetInstance["actor"]>,
+        instance: WidgetInstance,
         config: WidgetInstanceConfig,
     ): void {
-        const area = this.canvas.workArea;
-        const def = this.registry.getDefinition(config.type);
-        const minSize = def?.manifest.minSize ?? {w: 100, h: 80};
-        const size = {
-            w: Math.max(minSize.w, config.size.w),
-            h: Math.max(minSize.h, config.size.h),
-        };
-        const position = normalisedToPixels(config.pos, {
-            x: area.x,
-            y: area.y,
-            w: area.w,
-            h: area.h,
-        });
-        const rect: Rect = clampRect(
-            rectFromAnchor(config.anchor, position, size),
-            area,
-        );
-        this.canvas.setLayout(actor, rect);
+        if (!instance.actor) {
+            return;
+        }
+        const rect = this.rectForConfig(config, this.canvas.workArea);
+        const standard = this.registry.getDefinition(config.type)?.manifest
+            .defaultSize;
+        if (standard) {
+            instance.setSizeClass?.(sizeClassForRect(rect, standard));
+        }
+        this.canvas.setLayout(instance.actor, rect);
     }
 
     private relayoutInstances(): void {
@@ -505,81 +358,63 @@ export class WidgetRuntime {
                 (widget) => widget.id === id,
             );
             if (config && instance.actor) {
-                this.layoutInstance(instance.actor, config);
+                this.layoutInstance(instance, config);
             }
         }
     }
 
-    private filePathFor(config: WidgetInstanceConfig): string | null {
-        const path = config.config.path;
-        if (typeof path === "string" && path.trim()) {
-            return path;
-        }
-        return config.type === "todo"
-            ? GLib.build_filenamev([GLib.get_home_dir(), "todo.txt"])
-            : null;
-    }
-
-    private photoRootsFor(config: WidgetInstanceConfig): string[] {
-        const roots = config.config.roots;
-        if (Array.isArray(roots)) {
-            return roots.filter(
-                (root): root is string =>
-                    typeof root === "string" && root.trim().length > 0,
-            );
-        }
-        return config.type === "photos"
-            ? [
-                  GLib.build_filenamev([GLib.get_home_dir(), "Pictures"]),
-                  GLib.build_filenamev([GLib.get_home_dir(), "Downloads"]),
-              ]
-            : [];
-    }
-
-    private syncEditMode(): void {
+    private syncEditMode(force = false): void {
         if (this.destroyed) {
             return;
         }
-        const isEditMode = this.storeSettings().get_boolean("edit-mode");
-        const isLocked = this.storeSettings().get_boolean("lock-layout");
-        const activeWidgets = this.activeWidgets();
-        const widgetIds = activeWidgets.map((w) => w.id).join(",");
+        const enabled = this.settings.get_boolean("edit-mode");
+        const locked = this.settings.get_boolean("lock-layout");
+        const widgets = this.activeWidgets().filter((widget) => widget.enabled);
+        const sync = () => {
+            if (!enabled) {
+                this.editMode.exit();
+                return;
+            }
+            const area = this.canvas.workArea;
+            this.editMode.enter(
+                widgets.map((config) => {
+                    const manifest = this.registry.getDefinition(
+                        config.type,
+                    )?.manifest;
+                    return {
+                        id: config.id,
+                        rect: this.rectForConfig(config, area),
+                        locked: locked || config.locked === true,
+                        minSize: manifest?.minSize,
+                        resizable: manifest?.resizable,
+                    };
+                }),
+            );
+        };
+        if (force && enabled) {
+            sync();
+        } else {
+            this.editModeSync.apply({enabled, locked, widgets}, sync);
+        }
+    }
 
-        if (
-            this.lastEditState &&
-            this.lastEditState.editMode === isEditMode &&
-            this.lastEditState.locked === isLocked &&
-            this.lastEditState.widgetIds === widgetIds
-        ) {
+    private previewEditModeChanges(widgets: readonly EditableWidget[]): void {
+        if (this.destroyed) {
             return;
         }
-        this.lastEditState = {
-            editMode: isEditMode,
-            locked: isLocked,
-            widgetIds,
-        };
-
-        if (isEditMode) {
-            const workArea = this.canvas.workArea;
-            const widgets = activeWidgets.map((config) => ({
-                id: config.id,
-                rect: this.rectForConfig(config, workArea),
-                locked: isLocked || config.locked === true,
-            }));
-            this.editMode.enter(widgets);
-            for (const [id, instance] of this.instances) {
-                if (instance.actor) {
-                    this.editMode.registerWidget(
-                        id,
-                        instance.actor,
-                        activeWidgets.find((w) => w.id === id)!,
-                    );
+        const configs = new Map(
+            this.activeWidgets().map((config) => [config.id, config]),
+        );
+        for (const {id, rect} of widgets) {
+            const instance = this.instances.get(id);
+            const config = configs.get(id);
+            if (instance?.actor && config) {
+                const standard = this.registry.getDefinition(config.type)
+                    ?.manifest.defaultSize;
+                if (standard) {
+                    instance.setSizeClass?.(sizeClassForRect(rect, standard));
                 }
-            }
-        } else {
-            this.editMode.exit();
-            for (const id of this.instances.keys()) {
-                this.editMode.unregisterWidget(id);
+                this.canvas.setLayout(instance.actor, rect);
             }
         }
     }
@@ -588,45 +423,40 @@ export class WidgetRuntime {
         config: WidgetInstanceConfig,
         workArea: WorkArea,
     ): Rect {
-        const position = normalisedToPixels(config.pos, workArea);
-        return rectFromAnchor(config.anchor, position, config.size);
+        const minimum = this.registry.getDefinition(config.type)?.manifest
+            .minSize;
+        return widgetRect(config, workArea, minimum);
     }
 
     private commitEditModeChanges(widgets: readonly EditableWidget[]): void {
         if (this.destroyed) {
             return;
         }
+        const area = this.canvas.workArea;
+        const rects = new Map(widgets.map(({id, rect}) => [id, rect]));
+        this.updateWidgets((current) =>
+            current.map((widget) => {
+                const rect = rects.get(widget.id);
+                return rect
+                    ? {...widget, ...widgetPlacement(rect, area)}
+                    : widget;
+            }),
+        );
+    }
+
+    private updateWidgets(
+        update: (widgets: WidgetInstanceConfig[]) => WidgetInstanceConfig[],
+    ): void {
         this.store.update((current) => {
             const profile = current.profiles[current.activeProfile];
-            if (!profile) {
-                return current;
-            }
-            const updated = profile.widgets.map((widget) => {
-                const editWidget = widgets.find((w) => w.id === widget.id);
-                if (!editWidget) {
-                    return widget;
-                }
-                return {
-                    ...widget,
-                    pos: pixelsToNormalised(
-                        editWidget.rect,
-                        this.canvas.workArea,
-                    ),
-                    size: {
-                        w: editWidget.rect.w,
-                        h: editWidget.rect.h,
-                    },
-                    anchor: "top-left" as const,
-                    // Per-widget lock state is configuration, while the global
-                    // lock switch is only a temporary edit-mode guard.
-                    locked: widget.locked === true,
-                };
-            });
             return {
                 ...current,
                 profiles: {
                     ...current.profiles,
-                    [current.activeProfile]: {...profile, widgets: updated},
+                    [current.activeProfile]: {
+                        ...profile,
+                        widgets: update(profile.widgets),
+                    },
                 },
             };
         });

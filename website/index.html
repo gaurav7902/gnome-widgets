@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <meta name="theme-color" content="#0d1120" />
+        <meta
+            name="description"
+            content="Lumen is a GNOME Shell extension for eight desktop widgets, with light and dark themes, a layout editor, and native preferences." />
+        <meta property="og:title" content="Lumen · Desktop widgets for GNOME" />
+        <meta
+            property="og:description"
+            content="See Lumen in action and download the GNOME Shell extension." />
+        <meta property="og:type" content="website" />
+        <title>Lumen · Desktop widgets for GNOME</title>
+        <link rel="icon" type="image/png" href="assets/lumen.png" />
+        <link rel="stylesheet" href="styles.css" />
+        <script src="site.js" defer></script>
+    </head>
+    <body>
+        <a class="skip-link" href="#main">Skip to content</a>
+        <header class="site-header" id="top">
+            <div class="wrap nav-inner">
+                <a class="brand" href="#top"
+                    ><span class="brand-mark" aria-hidden="true"></span>Lumen</a
+                >
+                <nav class="primary-nav" aria-label="Main navigation">
+                    <a href="#widgets">Widgets</a>
+                    <a href="#layout">Layout</a>
+                    <a href="#install">Install</a>
+                </nav>
+                <a
+                    class="source-link"
+                    href="https://github.com/gaurav7902/gnome-widgets"
+                    >GitHub</a
+                >
+            </div>
+        </header>
+
+        <main id="main">
+            <section class="hero wrap" aria-labelledby="headline">
+                <p class="eyebrow">GNOME Shell extension</p>
+                <h1 id="headline">Desktop widgets<br />for <em>GNOME.</em></h1>
+                <p class="hero-description">
+                    Check the time, keep your tasks in view, and track system
+                    activity right on your desktop. Arrange eight widgets with
+                    light and dark themes and native GNOME preferences.
+                </p>
+                <div class="hero-actions">
+                    <a
+                        class="button button-primary"
+                        href="downloads/gaurav7902%40thegorav.xyz.shell-extension.zip"
+                        download
+                        >Download ZIP</a
+                    >
+                    <a class="button button-secondary" href="#widgets"
+                        >Explore widgets</a
+                    >
+                </div>
+                <p class="hero-meta">
+                    Targets GNOME Shell 48–51
+                    <span aria-hidden="true">·</span> Headless-tested on GNOME
+                    Shell 51
+                </p>
+
+                <figure class="desktop">
+                    <div class="frame-bar">
+                        <span class="frame-label"
+                            ><span
+                                class="frame-glyph"
+                                aria-hidden="true"></span>
+                            Desktop preview</span
+                        >
+                        <div
+                            class="theme-switch"
+                            role="group"
+                            aria-label="Preview theme"
+                            hidden>
+                            <button
+                                type="button"
+                                data-theme="dark"
+                                aria-pressed="true">
+                                <span
+                                    class="theme-icon moon"
+                                    aria-hidden="true"></span
+                                >Dark
+                            </button>
+                            <button
+                                type="button"
+                                data-theme="light"
+                                aria-pressed="false">
+                                <span
+                                    class="theme-icon sun"
+                                    aria-hidden="true"></span
+                                >Light
+                            </button>
+                        </div>
+                    </div>
+                    <a
+                        class="desktop-image"
+                        href="assets/desktop-dark.png"
+                        aria-label="Open full-size dark desktop screenshot">
+                        <img
+                            id="desktop-image"
+                            src="assets/desktop-dark.png"
+                            alt="GNOME desktop showing eight Lumen widgets on dark cards, including Clock, Calendar, System, and Todo."
+                            width="1920"
+                            height="1080"
+                            fetchpriority="high" />
+                    </a>
+                    <figcaption>
+                        Actual Lumen widgets running in an isolated GNOME Shell
+                        51 session. Select the image to view it at full size.
+                    </figcaption>
+                </figure>
+            </section>
+
+            <section
+                class="section wrap"
+                id="widgets"
+                aria-labelledby="widgets-heading">
+                <div class="section-heading">
+                    <div>
+                        <p class="eyebrow">Widgets</p>
+                        <h2 id="widgets-heading">
+                            What you can put on your desktop
+                        </h2>
+                    </div>
+                    <p>
+                        Pick the widgets you use, then set up each one in
+                        Lumen’s preferences.
+                    </p>
+                </div>
+                <ul class="widget-grid">
+                    <li>
+                        <span
+                            class="widget-icon clock"
+                            aria-hidden="true"></span>
+                        <h3>Clock</h3>
+                        <p>
+                            Local time or world clocks, with optional seconds,
+                            weekday, and date.
+                        </p>
+                    </li>
+                    <li>
+                        <span
+                            class="widget-icon system"
+                            aria-hidden="true"></span>
+                        <h3>System</h3>
+                        <p>
+                            CPU, memory, and network readings as numbers, rings,
+                            bars, or sparklines.
+                        </p>
+                    </li>
+                    <li>
+                        <span
+                            class="widget-icon calendar"
+                            aria-hidden="true"></span>
+                        <h3>Calendar</h3>
+                        <p>
+                            Browse months, highlight today, and choose a week
+                            start.
+                        </p>
+                    </li>
+                    <li>
+                        <span
+                            class="widget-icon battery"
+                            aria-hidden="true"></span>
+                        <h3>Battery</h3>
+                        <p>
+                            Charge level, state, and estimates when available
+                            through UPower.
+                        </p>
+                    </li>
+                    <li>
+                        <span
+                            class="widget-icon todo"
+                            aria-hidden="true"></span>
+                        <h3>Todo</h3>
+                        <p>
+                            Add and complete tasks from a watched todo.txt file.
+                        </p>
+                    </li>
+                    <li>
+                        <span
+                            class="widget-icon note"
+                            aria-hidden="true"></span>
+                        <h3>Text</h3>
+                        <p>
+                            Keep an inline note or follow a text file as it
+                            changes.
+                        </p>
+                    </li>
+                    <li>
+                        <span
+                            class="widget-icon timer"
+                            aria-hidden="true"></span>
+                        <h3>Timer</h3>
+                        <p>
+                            Start a countdown and resume it after an extension
+                            reload.
+                        </p>
+                    </li>
+                    <li>
+                        <span
+                            class="widget-icon photos"
+                            aria-hidden="true"></span>
+                        <h3>Photos</h3>
+                        <p>
+                            List recent image filenames from the folders you
+                            choose.
+                        </p>
+                    </li>
+                </ul>
+            </section>
+
+            <section
+                class="section details-section wrap"
+                id="layout"
+                aria-labelledby="layout-heading">
+                <div class="section-heading">
+                    <div>
+                        <p class="eyebrow">Layout and preferences</p>
+                        <h2 id="layout-heading">Set up your workspace</h2>
+                    </div>
+                    <p>
+                        Use the Lumen menu in the GNOME top panel to arrange
+                        widgets or open Preferences.
+                    </p>
+                </div>
+                <div class="stories">
+                    <article class="story">
+                        <a
+                            class="story-image editor-image"
+                            href="assets/layout-editor.png"
+                            aria-label="Open full-size image of the Lumen layout editor">
+                            <img
+                                src="assets/layout-editor.png"
+                                alt="The Lumen layout toolbar and Clock widget outlined with eight resize handles."
+                                width="1920"
+                                height="1080"
+                                loading="lazy" />
+                        </a>
+                        <div class="story-copy">
+                            <h3>Arrange widgets</h3>
+                            <p>
+                                Drag and resize with on-screen handles. Undo
+                                changes or restore the default positions in the
+                                editor. Lock the layout from the panel menu.
+                            </p>
+                        </div>
+                    </article>
+                    <article class="story">
+                        <a
+                            class="story-image preferences-image"
+                            href="assets/preferences.png"
+                            aria-label="Open full-size image of Lumen Preferences">
+                            <img
+                                src="assets/preferences.png"
+                                alt="Lumen’s Libadwaita preferences window with General, Appearance, and Widgets tabs."
+                                width="1920"
+                                height="1080"
+                                loading="lazy" />
+                        </a>
+                        <div class="story-copy">
+                            <h3>Save separate layouts</h3>
+                            <p>
+                                Switch profiles for different widget setups,
+                                adjust colors and opacity, and export or restore
+                                your profiles as JSON.
+                            </p>
+                        </div>
+                    </article>
+                </div>
+            </section>
+
+            <section
+                class="section wrap"
+                id="install"
+                aria-labelledby="install-heading">
+                <div class="install-panel">
+                    <div>
+                        <p class="eyebrow">Install</p>
+                        <h2 id="install-heading">Add Lumen to GNOME Shell</h2>
+                        <p>
+                            Download the ZIP, open a terminal in your downloads
+                            folder, and run these commands.
+                        </p>
+                        <a
+                            class="button button-primary"
+                            href="downloads/gaurav7902%40thegorav.xyz.shell-extension.zip"
+                            download
+                            >Download ZIP</a
+                        >
+                    </div>
+                    <div class="install-steps">
+                        <div class="command-box">
+                            <div class="command-header">
+                                <span>Terminal</span>
+                                <button
+                                    class="copy-button"
+                                    type="button"
+                                    hidden>
+                                    Copy commands
+                                </button>
+                            </div>
+                            <pre
+                                tabindex="0"><code id="install-commands">gnome-extensions install --force gaurav7902@thegorav.xyz.shell-extension.zip
+gnome-extensions enable gaurav7902@thegorav.xyz</code></pre>
+                        </div>
+                        <p class="install-note">
+                            If GNOME does not list Lumen after installation, log
+                            out and back in before enabling it.
+                        </p>
+                        <span
+                            id="copy-status"
+                            class="visually-hidden"
+                            role="status"></span>
+                    </div>
+                </div>
+            </section>
+        </main>
+
+        <footer class="site-footer">
+            <div class="wrap footer-inner">
+                <a class="brand" href="#top"
+                    ><span class="brand-mark" aria-hidden="true"></span>Lumen</a
+                >
+                <nav aria-label="Project links">
+                    <a href="https://github.com/gaurav7902/gnome-widgets"
+                        >Source</a
+                    >
+                    <a href="https://github.com/gaurav7902/gnome-widgets/issues"
+                        >Issues</a
+                    >
+                    <a
+                        href="https://github.com/gaurav7902/gnome-widgets/blob/main/docs/qa.md"
+                        >Test results</a
+                    >
+                </nav>
+            </div>
+        </footer>
+    </body>
+</html>

@@ -6,4 +6,5 @@ export const manifest = {
     defaultSize: {w: 260, h: 110},
     minSize: {w: 180, h: 80},
     resizable: true,
+    experimental: true,
 };

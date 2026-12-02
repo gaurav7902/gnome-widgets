@@ -1,160 +1,131 @@
 import Clutter from "gi://Clutter";
-import St from "gi://St";
+import Pango from "gi://Pango";
+import {gettext as _} from "resource:///org/gnome/shell/extensions/extension.js";
+import type {WidgetContext} from "../../core/registry.js";
 import type {WidgetInstanceConfig} from "../../lib/config.js";
 import {
+    normalizeCalendarConfig,
     renderCalendarView,
-    type CalendarView,
 } from "../../lib/calendar-view.js";
+import St from "../../ui/st.js";
+import {createWidgetFrame} from "../../ui/widget-frame.js";
+import {manifest} from "./manifest.js";
 
 export class CalendarWidget {
-    readonly actor = new St.BoxLayout({
-        orientation: Clutter.Orientation.VERTICAL,
-        style_class: "lm-calendar",
-    });
-    private readonly header = new St.BoxLayout({
-        orientation: Clutter.Orientation.HORIZONTAL,
-        style_class: "lm-widget-header",
-        x_expand: true,
-    });
-    private readonly icon = new St.Icon({
-        icon_name: "x-office-calendar-symbolic",
-        style_class: "lm-widget-icon",
-    });
-    private readonly title = new St.Label({
+    private readonly frame;
+    private readonly days: InstanceType<typeof St.Label>[] = [];
+    private readonly weekdayLabels: InstanceType<typeof St.Label>[] = [];
+    private readonly weeks: InstanceType<typeof St.Label>[] = [];
+    private readonly month = new St.Label({
         style_class: "lm-calendar-title",
         x_expand: true,
-        x_align: Clutter.ActorAlign.CENTER,
     });
-    private readonly previousButton = new St.Button({
-        label: "‹",
-        style_class: "lm-calendar-button",
-        reactive: true,
-        can_focus: true,
-    });
-    private readonly todayButton = new St.Button({
-        label: "Today",
-        style_class: "lm-calendar-button",
-        reactive: true,
-        can_focus: true,
-    });
-    private readonly nextButton = new St.Button({
-        label: "›",
-        style_class: "lm-calendar-button",
-        reactive: true,
-        can_focus: true,
-    });
-    private readonly weekdayRow = new St.BoxLayout({
-        orientation: Clutter.Orientation.HORIZONTAL,
-        style_class: "lm-calendar-weekdays",
-        x_expand: true,
-    });
-    private readonly grid = new St.BoxLayout({
-        orientation: Clutter.Orientation.VERTICAL,
-        style_class: "lm-calendar-grid",
-        x_expand: true,
-    });
+    private readonly unsubscribe: () => void;
     private config: WidgetInstanceConfig;
-    private dayLabels: InstanceType<typeof St.Label>[] = [];
-    private readonly weekdayLabels: InstanceType<typeof St.Label>[] = [];
-    private destroyed = false;
-    private monthOffset = 0;
+    private monthOffset: number;
 
-    constructor(config: WidgetInstanceConfig) {
-        this.config = config;
-        const offset = config.config.monthOffset;
-        this.monthOffset =
-            typeof offset === "number" && Number.isInteger(offset)
-                ? Math.max(-120, Math.min(120, offset))
-                : 0;
-        this.header.add_child(this.icon);
-        this.header.add_child(this.previousButton);
-        this.header.add_child(this.title);
-        this.header.add_child(this.todayButton);
-        this.header.add_child(this.nextButton);
-        this.actor.add_child(this.header);
-        for (let column = 0; column < 7; column += 1) {
-            const label = new St.Label({
-                style_class: "lm-calendar-weekday",
-                x_expand: true,
-                y_align: Clutter.ActorAlign.CENTER,
-                x_align: Clutter.ActorAlign.CENTER,
-            });
-            this.weekdayRow.add_child(label);
-            this.weekdayLabels.push(label);
-        }
-        this.actor.add_child(this.weekdayRow);
-        this.actor.add_child(this.grid);
-        this.previousButton.connect("clicked", () => this.changeMonth(-1));
-        this.todayButton.connect("clicked", () =>
-            this.changeMonth(-this.monthOffset),
+    constructor(context: WidgetContext) {
+        this.config = context.config;
+        this.monthOffset = normalizeCalendarConfig(
+            this.config.config,
+        ).monthOffset;
+        this.frame = createWidgetFrame({
+            theme: context.theme,
+            style: this.config.style,
+            title: _(manifest.label),
+            icon: manifest.icon,
+            className: "lm-calendar",
+        });
+        this.month.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+        const nav = new St.BoxLayout({style_class: "lm-calendar-nav"});
+        nav.add_child(
+            this.button("‹", _("Previous month"), () => this.changeMonth(-1)),
         );
-        this.nextButton.connect("clicked", () => this.changeMonth(1));
+        nav.add_child(this.month);
+        nav.add_child(
+            this.button(_("Today"), _("Go to the current month"), () =>
+                this.changeMonth(-this.monthOffset),
+            ),
+        );
+        nav.add_child(
+            this.button("›", _("Next month"), () => this.changeMonth(1)),
+        );
+        this.frame.body.add_child(nav);
+
+        const layout = new Clutter.GridLayout({
+            column_homogeneous: true,
+            row_homogeneous: true,
+        });
+        const grid = new St.Widget({
+            layout_manager: layout,
+            style_class: "lm-calendar-grid",
+            y_expand: true,
+        });
+        for (let row = 0; row <= 6; row++) {
+            const week = this.cell("lm-calendar-week-number");
+            this.weeks.push(week);
+            layout.attach(week, 0, row, 1, 1);
+            for (let column = 0; column < 7; column++) {
+                const cell = this.cell(
+                    row === 0 ? "lm-calendar-weekday" : "lm-calendar-day",
+                );
+                (row === 0 ? this.weekdayLabels : this.days).push(cell);
+                layout.attach(cell, column + 1, row, 1, 1);
+            }
+        }
+        this.frame.body.add_child(grid);
+        this.unsubscribe = context.theme.subscribe(() => this.render());
         this.render();
     }
 
+    get actor() {
+        return this.frame.root;
+    }
+
     update(config: WidgetInstanceConfig): void {
-        if (this.destroyed) {
-            return;
+        const offset = normalizeCalendarConfig(config.config).monthOffset;
+        if (
+            offset !== normalizeCalendarConfig(this.config.config).monthOffset
+        ) {
+            this.monthOffset = offset;
         }
         this.config = config;
+        this.frame.updateStyle(config.style);
         this.render();
     }
 
     destroy(): void {
-        if (this.destroyed) {
-            return;
-        }
-        this.destroyed = true;
-        this.actor.destroy();
-        this.dayLabels = [];
-        this.weekdayLabels.length = 0;
+        this.unsubscribe();
+        this.frame.destroy();
     }
 
-    private render(): void {
-        const weekStartsOn = this.config.config.weekStartsOn === 1 ? 1 : 0;
-        const view = renderCalendarView(new Date(), {
-            ...this.config.config,
-            monthOffset: this.monthOffset,
+    private cell(styleClass: string): InstanceType<typeof St.Label> {
+        return new St.Label({
+            style_class: styleClass,
+            x_expand: true,
+            y_expand: true,
+            x_align: Clutter.ActorAlign.CENTER,
+            y_align: Clutter.ActorAlign.CENTER,
         });
-        const weekdayFormat = new Intl.DateTimeFormat(undefined, {
-            weekday: "short",
-        });
-        const sunday = new Date(2024, 0, 7);
-        for (let column = 0; column < this.weekdayLabels.length; column += 1) {
-            const date = new Date(sunday);
-            date.setDate(sunday.getDate() + ((column + weekStartsOn) % 7));
-            this.weekdayLabels[column].set_text(weekdayFormat.format(date));
-        }
-        this.title.set_text(view.title);
-        if (this.dayLabels.length !== view.days.length) {
-            for (let row = 0; row < 6; row += 1) {
-                const line = new St.BoxLayout({
-                    orientation: Clutter.Orientation.HORIZONTAL,
-                    style_class: "lm-calendar-week",
-                    x_expand: true,
-                });
-                for (let column = 0; column < 7; column += 1) {
-                    const label = new St.Label({
-                        style_class: "lm-calendar-day",
-                        x_expand: true,
-                        y_expand: true,
-                        x_align: Clutter.ActorAlign.CENTER,
-                        y_align: Clutter.ActorAlign.CENTER,
-                    });
-                    line.add_child(label);
-                    this.dayLabels.push(label);
-                }
+    }
 
-                this.grid.add_child(line);
-            }
-        }
-        this.applyDays(view);
+    private button(
+        label: string,
+        name: string,
+        action: () => void,
+    ): InstanceType<typeof St.Button> {
+        const button = new St.Button({
+            label,
+            accessible_name: name,
+            reactive: true,
+            can_focus: true,
+            style_class: "button lm-calendar-button",
+        });
+        button.connect("clicked", action);
+        return button;
     }
 
     private changeMonth(delta: number): void {
-        if (this.destroyed) {
-            return;
-        }
         this.monthOffset = Math.max(
             -120,
             Math.min(120, this.monthOffset + delta),
@@ -162,29 +133,47 @@ export class CalendarWidget {
         this.render();
     }
 
-    private applyDays(view: CalendarView): void {
-        view.days.forEach((day, index) => {
-            const label = this.dayLabels[index] as any;
-            if (label) {
-                label.set_text(String(day.day));
-                if (day.today) {
-                    label.set_style_class_name?.(
-                        "lm-calendar-day lm-calendar-today",
-                    );
-                } else if (!day.inMonth) {
-                    label.set_style_class_name?.(
-                        "lm-calendar-day lm-calendar-dim",
-                    );
-                } else {
-                    label.set_style_class_name?.("lm-calendar-day");
-                }
-            }
+    private render(): void {
+        const settings = normalizeCalendarConfig(this.config.config);
+        const view = renderCalendarView(new Date(), {
+            ...settings,
+            monthOffset: this.monthOffset,
         });
+        const {accent, accentText, textDim} = this.frame.theme.palette;
+        this.month.set_text(view.title);
+        const weekdays = new Intl.DateTimeFormat(undefined, {weekday: "short"});
+        for (const [column, label] of this.weekdayLabels.entries()) {
+            label.set_text(
+                weekdays.format(
+                    new Date(
+                        2024,
+                        0,
+                        7 + ((column + settings.weekStartsOn) % 7),
+                    ),
+                ),
+            );
+            label.set_style(`color: ${textDim};`);
+        }
+        for (const [row, label] of this.weeks.entries()) {
+            label.visible = settings.showWeekNumbers;
+            label.set_text(
+                row === 0 ? "#" : String(view.weekNumbers[row - 1] ?? ""),
+            );
+            label.set_style(`color: ${textDim};`);
+        }
+        for (const [index, day] of view.days.entries()) {
+            const label = this.days[index];
+            label.set_text(String(day.day));
+            label.set_style(
+                day.today
+                    ? `border-radius: 6px; background-color: ${accent}; color: ${accentText}; padding: 0 3px;`
+                    : day.inMonth
+                      ? ""
+                      : `color: ${textDim};`,
+            );
+        }
     }
 }
 
-export const create = ({
-    config,
-}: {
-    config: WidgetInstanceConfig;
-}): CalendarWidget => new CalendarWidget(config);
+export const create = (context: WidgetContext): CalendarWidget =>
+    new CalendarWidget(context);

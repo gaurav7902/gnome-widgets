@@ -1,70 +1,75 @@
-import Clutter from "gi://Clutter";
-import St from "gi://St";
+import Pango from "gi://Pango";
+import {gettext as _} from "resource:///org/gnome/shell/extensions/extension.js";
+import type {WidgetContext} from "../../core/registry.js";
+import type {WidgetInstanceConfig} from "../../lib/config.js";
+import type {SizeClass} from "../../lib/layout.js";
 import type {BatteryInfo} from "../../lib/battery.js";
 import {renderBatteryView} from "../../lib/battery-view.js";
-import type {WidgetInstanceConfig} from "../../lib/config.js";
 import type {BatterySnapshot} from "../../services/upower.js";
+import St from "../../ui/st.js";
+import {createWidgetFrame} from "../../ui/widget-frame.js";
+import {manifest} from "./manifest.js";
 
 export class BatteryWidget {
-    readonly actor = new St.BoxLayout({
-        orientation: Clutter.Orientation.VERTICAL,
-        style_class: "lm-battery",
-    });
-    private readonly header = new St.BoxLayout({
-        orientation: Clutter.Orientation.HORIZONTAL,
-        style_class: "lm-widget-header",
-    });
-    private readonly icon = new St.Icon({
-        icon_name: "battery-good-symbolic",
-        style_class: "lm-widget-icon",
-    });
-    private readonly caption = new St.Label({
-        style_class: "lm-battery-caption",
-    });
-    private readonly title = new St.Label({
-        style_class: "lm-battery-title",
-    });
-    private readonly detail = new St.Label({
-        style_class: "lm-battery-detail",
-    });
-    private destroyed = false;
+    private readonly frame;
+    private readonly title = new St.Label({style_class: "lm-battery-title"});
+    private readonly detail = new St.Label({style_class: "lm-battery-detail"});
+    private value: BatteryInfo | null = null;
+    private sizeClass: SizeClass = "regular";
 
-    constructor(_config: WidgetInstanceConfig) {
-        this.caption.set_text("Battery");
-        this.header.add_child(this.icon);
-        this.header.add_child(this.caption);
-        this.actor.add_child(this.header);
-        this.actor.add_child(this.title);
-        this.actor.add_child(this.detail);
-        this.updateInfo(null);
+    constructor(context: WidgetContext) {
+        this.frame = createWidgetFrame({
+            theme: context.theme,
+            style: context.config.style,
+            title: _(manifest.label),
+            icon: manifest.icon,
+            className: "lm-battery",
+        });
+        for (const label of [this.title, this.detail]) {
+            label.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+            this.frame.body.add_child(label);
+        }
+        this.render();
     }
 
-    update(_config: WidgetInstanceConfig): void {}
+    get actor() {
+        return this.frame.root;
+    }
 
-    updateInfo(value: BatteryInfo | null): void {
-        if (this.destroyed) {
-            return;
+    update(config: WidgetInstanceConfig): void {
+        this.frame.updateStyle(config.style);
+    }
+
+    setSizeClass(sizeClass: SizeClass): void {
+        if (sizeClass !== this.sizeClass) {
+            this.sizeClass = sizeClass;
+            this.render();
         }
-        const view = renderBatteryView(value);
-        this.title.set_text(view.title);
-        this.detail.set_text(view.detail);
     }
 
     updateBattery(snapshot: BatterySnapshot): void {
-        this.updateInfo(snapshot.primary);
+        this.value = snapshot.primary;
+        this.render();
     }
 
     destroy(): void {
-        if (this.destroyed) {
-            return;
-        }
-        this.destroyed = true;
-        this.actor.destroy();
+        this.frame.destroy();
+    }
+
+    private render(): void {
+        const view = renderBatteryView(this.value);
+        this.title.set_style(
+            this.sizeClass === "compact" ? "font-size: 18px;" : "",
+        );
+        this.title.set_text(view.available ? view.title : _("No battery"));
+        this.detail.set_text(
+            view.available
+                ? view.detail
+                : _("Battery information is unavailable"),
+        );
+        this.detail.visible = this.sizeClass !== "compact";
     }
 }
 
-export const create = ({
-    config,
-}: {
-    config: WidgetInstanceConfig;
-}): BatteryWidget => new BatteryWidget(config);
+export const create = (context: WidgetContext): BatteryWidget =>
+    new BatteryWidget(context);

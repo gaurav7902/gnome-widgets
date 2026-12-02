@@ -168,7 +168,8 @@ export const validate = (raw: unknown): LumenConfig => {
         Object.assign(profiles, fallback.profiles);
     }
     const activeProfile =
-        typeof value.activeProfile === "string" && profiles[value.activeProfile]
+        typeof value.activeProfile === "string" &&
+        Object.hasOwn(profiles, value.activeProfile)
             ? value.activeProfile
             : Object.keys(profiles)[0];
     return {

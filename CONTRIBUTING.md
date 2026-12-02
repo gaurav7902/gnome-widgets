@@ -7,10 +7,8 @@ priority: Lumen runs inside GNOME Shell, so a small mistake can crash or disrupt
 the user's desktop.
 
 Please read the [Code of Conduct](./CODE_OF_CONDUCT.md) before participating.
-The project is currently following the milestones and acceptance criteria in
-[`implementationPlan.md`](./implementationPlan.md). When this guide conflicts
-with that plan or with [`AGENTS.md`](./AGENTS.md), stop and ask a maintainer
-before proceeding.
+The [implementation plan](implementationPlan.md) lists the shipped scope and
+remaining coverage. See [AGENTS.md](AGENTS.md) for repository conventions.
 
 ## Before you start
 
@@ -25,9 +23,10 @@ before proceeding.
 
 ## Development setup
 
-Lumen targets GNOME Shell 48, 49, 50, and 51. Development requires Node.js 20
-or newer, npm, TypeScript dependencies, `glib-compile-schemas`,
-`gnome-extensions`, and GJS for the test harness.
+Lumen targets GNOME Shell 48–51. The current runtime baseline uses Shell 51.
+Development requires Node.js 20 or newer, npm, and `glib-compile-schemas`.
+Packaging uses `gnome-extensions` or `zip`. The nested test run also needs
+GNOME Shell, GJS, and `dbus-run-session`.
 
 ```bash
 git clone https://github.com/gaurav7902/gnome-widgets.git
@@ -117,8 +116,10 @@ Search existing issues first, then describe:
   dependency; and
 - screenshots, mock-ups, or a small proof of concept when useful.
 
-New features must not bypass the milestone order. In particular, do not start
-R2 work until the human G1 gate for R0 and R1 has been confirmed.
+Keep the [open verification items](implementationPlan.md#follow-up-verification)
+visible when proposing changes to native behavior. See [GitHub Pages](README.md#github-pages)
+for local preview and publishing. Keep website assets and St styles in their
+respective directories.
 
 ## Implementing changes
 
@@ -140,9 +141,8 @@ credentials, or debug dumps.
 
 ## Pull requests
 
-Use a clear title, preferably including the implementation-plan task ID (for
-example, `R1.2: arrange reset layout without overlaps`). A pull request should
-explain the problem, the approach, affected files, and how it was verified.
+Use a clear title. Explain the problem, the approach, affected files, and how
+the change was verified.
 List automated results separately from manual nested-shell results, and call
 out anything that still requires human verification.
 

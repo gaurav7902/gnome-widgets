@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {appendTodoLine, toggleTodoLine} from "../dist/lib/todotxt.js";
 import {parseTodo} from "../dist/lib/todotxt.js";
 import {visibleTodos} from "../dist/lib/todo-view.js";
 
@@ -13,3 +14,17 @@ assert.deepEqual(visibleTodos(items), [
 ]);
 assert.equal(visibleTodos(items, true, 2).length, 2);
 console.log("todo view tests passed");
+
+const original = "(A) edit +project\r\n\r\nsecond @home";
+const appended = appendTodoLine(original, "   New task\ncontinued ");
+assert.equal(appended, original + "\r\nNew task continued\r\n");
+const done = toggleTodoLine(appended, 2, "second @home");
+assert.equal(
+    done,
+    "(A) edit +project\r\n\r\nx second @home\r\nNew task continued\r\n",
+);
+assert.equal(toggleTodoLine(done, 2, "x second @home"), appended);
+assert.throws(
+    () => toggleTodoLine(appended, 2, "stale row"),
+    /changed on disk/,
+);

@@ -1,5 +1,4 @@
-import type {Rect} from "./layout.js";
-import type {WorkArea} from "./layout.js";
+import type {Rect, Size, WorkArea} from "./layout.js";
 
 export interface EditSnapshot {
     id: string;
@@ -50,6 +49,26 @@ export const resizeRect = (
     }
     return {x, y, w, h};
 };
+
+export function resizeRectInArea(
+    origin: Rect,
+    handle: ResizeHandle,
+    dx: number,
+    dy: number,
+    area: WorkArea,
+    minimum: Size = {w: 16, h: 16},
+): Rect {
+    const deltaX = handle.includes("left")
+        ? Math.max(dx, area.x - origin.x)
+        : Math.min(dx, area.x + area.w - origin.x - origin.w);
+    const deltaY = handle.startsWith("top")
+        ? Math.max(dy, area.y - origin.y)
+        : Math.min(dy, area.y + area.h - origin.y - origin.h);
+    return resizeRect(origin, handle, deltaX, deltaY, {
+        w: Math.min(area.w, minimum.w),
+        h: Math.min(area.h, minimum.h),
+    });
+}
 
 export const alignmentGuides = (
     rect: Rect,

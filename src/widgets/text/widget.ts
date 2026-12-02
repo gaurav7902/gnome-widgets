@@ -1,76 +1,89 @@
-import Clutter from "gi://Clutter";
-import St from "gi://St";
+import Pango from "gi://Pango";
+import {gettext as _} from "resource:///org/gnome/shell/extensions/extension.js";
+import type {WidgetContext} from "../../core/registry.js";
 import type {WidgetInstanceConfig} from "../../lib/config.js";
 import {renderTextView} from "../../lib/text-view.js";
+import {resolveWidgetFile} from "../../services/gio-file-content.js";
+import St from "../../ui/st.js";
+import {createWidgetFrame} from "../../ui/widget-frame.js";
+import {manifest} from "./manifest.js";
 
 export class TextWidget {
-    readonly actor = new St.BoxLayout({
-        orientation: Clutter.Orientation.VERTICAL,
-        style_class: "lm-text-widget",
-    });
-    private readonly header = new St.BoxLayout({
-        orientation: Clutter.Orientation.HORIZONTAL,
-        style_class: "lm-widget-header",
-    });
-    private readonly icon = new St.Icon({
-        icon_name: "text-x-generic-symbolic",
-        style_class: "lm-widget-icon",
-    });
-    private readonly caption = new St.Label({style_class: "lm-text-caption"});
+    private readonly frame;
     private readonly label = new St.Label({style_class: "lm-text-content"});
     private config: WidgetInstanceConfig;
-    private destroyed = false;
+    private contents: string | null = null;
+    private error: string | null = null;
 
-    constructor(config: WidgetInstanceConfig) {
-        this.config = config;
-        this.caption.set_text("Text");
-        this.header.add_child(this.icon);
-        this.header.add_child(this.caption);
-        this.actor.add_child(this.header);
-        this.actor.add_child(this.label);
+    constructor(context: WidgetContext) {
+        this.config = context.config;
+        this.frame = createWidgetFrame({
+            theme: context.theme,
+            style: this.config.style,
+            title: _(manifest.label),
+            icon: manifest.icon,
+            className: "lm-text-widget",
+        });
+        this.label.clutter_text.line_wrap = true;
+        this.label.clutter_text.line_wrap_mode = Pango.WrapMode.WORD_CHAR;
+        this.label.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+        this.label.y_expand = true;
+        this.frame.body.add_child(this.label);
         this.render();
     }
 
+    get actor() {
+        return this.frame.root;
+    }
+
     update(config: WidgetInstanceConfig): void {
-        if (!this.destroyed) {
-            this.config = config;
-            this.render();
+        if (
+            resolveWidgetFile("text", config.config) !==
+            resolveWidgetFile("text", this.config.config)
+        ) {
+            this.contents = null;
+            this.error = null;
         }
+        this.config = config;
+        this.frame.updateStyle(config.style);
+        this.render();
     }
 
     updateContents(contents: string): void {
-        if (!this.destroyed) {
-            this.render({}, contents);
-        }
+        this.contents = contents.slice(0, 20_000);
+        this.error = null;
+        this.render();
     }
 
-    showError(message = "Unable to read text source"): void {
-        if (!this.destroyed) {
-            this.label.set_text(message);
-        }
+    showError(message = _("Unable to read text source")): void {
+        this.error = message;
+        this.render();
     }
 
     destroy(): void {
-        if (this.destroyed) {
-            return;
-        }
-        this.destroyed = true;
-        this.actor.destroy();
+        this.frame.destroy();
     }
 
-    private render(
-        tokens: Readonly<Record<string, string>> = {},
-        contents?: string,
-    ): void {
+    private render(): void {
+        if (
+            this.error !== null ||
+            (resolveWidgetFile("text", this.config.config) &&
+                this.contents === null)
+        ) {
+            this.label.set_text(this.error ?? _("Loading text…"));
+            return;
+        }
         const view = renderTextView(
-            contents === undefined
+            this.contents === null
                 ? this.config.config
-                : {...this.config.config, text: contents},
-            tokens,
+                : {...this.config.config, text: this.contents},
         );
-        this.label.set_text(view.text || "No text");
+        const text = view.text || _("No text");
+        this.label.set_text(
+            text.slice(0, 20_000) + (view.truncated ? "…" : ""),
+        );
     }
 }
 
-export const create = ({config}: {config: WidgetInstanceConfig}): TextWidget =>
-    new TextWidget(config);
+export const create = (context: WidgetContext): TextWidget =>
+    new TextWidget(context);

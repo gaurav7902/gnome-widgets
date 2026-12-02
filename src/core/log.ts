@@ -14,12 +14,20 @@ export class RateLimitedLogger implements Logger {
 
     warn(key: string, message: string): void {
         const current = this.now();
-        const previous = this.lastWarnings.get(key) ?? 0;
-        if (current - previous < this.intervalMs) {
+        const previous = this.lastWarnings.get(key);
+        if (previous !== undefined && current - previous < this.intervalMs) {
             return;
         }
         this.lastWarnings.set(key, current);
         console.warn(`[lumen:${key}] ${message}`);
+    }
+
+    guard(key: string, callback: () => void): void {
+        try {
+            callback();
+        } catch (error) {
+            this.warn(key, String(error));
+        }
     }
 
     debug(message: string): void {

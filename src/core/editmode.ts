@@ -2,18 +2,26 @@ import {
     alignmentGuides,
     EditHistory,
     nudgeRect,
-    resizeRect,
+    resizeRectInArea,
     sizeClassForRect,
     type AlignmentGuide,
     type EditSnapshot,
     type ResizeHandle,
 } from "../lib/edit.js";
-import {clampRect, collides, type Rect, type WorkArea} from "../lib/layout.js";
+import {
+    clampRect,
+    collides,
+    type Rect,
+    type Size,
+    type WorkArea,
+} from "../lib/layout.js";
 
 export interface EditableWidget {
     id: string;
     rect: Rect;
     locked?: boolean;
+    minSize?: Size;
+    resizable?: boolean;
     sizeClass?: "compact" | "regular" | "large";
 }
 
@@ -64,10 +72,17 @@ export class EditModeController {
 
     beginResize(id: string, handle: ResizeHandle): boolean {
         const widget = this.find(id);
-        if (!this.active || !widget || widget.locked) {
+        if (
+            !this.active ||
+            this.isDragging ||
+            !widget ||
+            widget.locked ||
+            widget.resizable === false
+        ) {
             return false;
         }
         this.resizing = {id, handle};
+        this.escapingOverlap = this.overlapsOther(widget.rect, id);
         this.dragOrigin = cloneWidgets(this.widgets);
         return true;
     }
@@ -81,11 +96,15 @@ export class EditModeController {
         if (!widget || !origin) {
             return false;
         }
-        const candidate = clampRect(
-            resizeRect(origin.rect, this.resizing.handle, deltaX, deltaY),
+        const candidate = resizeRectInArea(
+            origin.rect,
+            this.resizing.handle,
+            deltaX,
+            deltaY,
             this.options.workArea,
+            widget.minSize,
         );
-        if (this.overlapsOther(candidate, widget.id)) {
+        if (!this.canMove(candidate, widget.id)) {
             return false;
         }
         widget.rect = candidate;
@@ -96,7 +115,7 @@ export class EditModeController {
 
     beginDrag(id: string): boolean {
         const widget = this.find(id);
-        if (!this.active || !widget || widget.locked) {
+        if (!this.active || this.isDragging || !widget || widget.locked) {
             return false;
         }
         this.dragging = id;
@@ -114,11 +133,8 @@ export class EditModeController {
             return false;
         }
         const candidate = clampRect(rect, this.options.workArea);
-        if (this.overlapsOther(candidate, widget.id) && !this.escapingOverlap) {
+        if (!this.canMove(candidate, widget.id)) {
             return false;
-        }
-        if (this.escapingOverlap && !this.overlapsOther(candidate, widget.id)) {
-            this.escapingOverlap = false;
         }
         widget.rect = candidate;
         this.emitChange();
@@ -134,13 +150,26 @@ export class EditModeController {
         }
         const origin = this.dragOrigin;
         const current = cloneWidgets(this.widgets);
-        if (this.options.snapBackOnOverlap && this.hasCollision()) {
+        const edited = this.find(this.dragging ?? this.resizing?.id ?? "");
+        if (edited && this.overlapsOther(edited.rect, edited.id)) {
             this.widgets = origin;
             this.emitChange();
         } else if (JSON.stringify(origin) !== JSON.stringify(current)) {
             this.history.push(toSnapshots(origin));
             this.options.onCommit?.(current);
         }
+        this.clearGesture();
+    }
+
+    cancelGesture(): void {
+        if (this.dragOrigin) {
+            this.widgets = this.dragOrigin;
+            this.clearGesture();
+            this.emitChange();
+        }
+    }
+
+    private clearGesture(): void {
         this.dragging = null;
         this.resizing = null;
         this.dragOrigin = null;
@@ -204,11 +233,14 @@ export class EditModeController {
             return false;
         }
         const before = cloneWidgets(this.widgets);
-        const moved = nudgeRect(widget.rect, direction, shift ? 10 : 1);
+        const moved = clampRect(
+            nudgeRect(widget.rect, direction, shift ? 10 : 1),
+            this.options.workArea,
+        );
         if (this.overlapsOther(moved, id)) {
             return false;
         }
-        widget.rect = clampRect(moved, this.options.workArea);
+        widget.rect = moved;
         this.history.push(toSnapshots(before));
         this.emitChange();
         this.options.onCommit?.(cloneWidgets(this.widgets));
@@ -258,19 +290,12 @@ export class EditModeController {
         );
     }
 
-    private hasCollision(): boolean {
-        for (let index = 0; index < this.widgets.length; index += 1) {
-            if (
-                collides(
-                    this.widgets[index].rect,
-                    this.widgets.slice(index + 1).map(({rect}) => rect),
-                    this.options.gap ?? 0,
-                )
-            ) {
-                return true;
-            }
+    private canMove(rect: Rect, id: string): boolean {
+        if (this.overlapsOther(rect, id)) {
+            return this.escapingOverlap;
         }
-        return false;
+        this.escapingOverlap = false;
+        return true;
     }
 
     private applySnapshots(snapshots: readonly EditSnapshot[]): void {

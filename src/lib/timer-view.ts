@@ -21,13 +21,11 @@ export const renderTimerView = (
     now = Date.now(),
 ): TimerView => {
     const remaining = remainingSeconds(state, now);
+    const finished =
+        remaining === 0 && (state.initialDuration ?? state.durationSeconds) > 0;
     return {
         title: formatDuration(remaining),
-        detail: state.running
-            ? remaining === 0
-                ? "Finished"
-                : "Running"
-            : "Paused",
-        finished: state.running && remaining === 0,
+        detail: finished ? "Finished" : state.running ? "Running" : "Paused",
+        finished,
     };
 };

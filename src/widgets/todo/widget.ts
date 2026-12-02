@@ -1,169 +1,208 @@
 import Clutter from "gi://Clutter";
 import Gio from "gi://Gio";
-import St from "gi://St";
-import GLib from "gi://GLib";
+import {gettext as _} from "resource:///org/gnome/shell/extensions/extension.js";
+import type {WidgetContext} from "../../core/registry.js";
 import type {WidgetInstanceConfig} from "../../lib/config.js";
-import {visibleTodos, type TodoViewItem} from "../../lib/todo-view.js";
-import {parseTodo} from "../../lib/todotxt.js";
-import {GioFileContentReader} from "../../services/gio-file-content.js";
+import type {SizeClass} from "../../lib/layout.js";
+import {appendTodoLine, parseTodo, toggleTodoLine} from "../../lib/todotxt.js";
+import {
+    GioFileContentReader,
+    resolveWidgetFile,
+} from "../../services/gio-file-content.js";
+import St from "../../ui/st.js";
+import {createWidgetFrame} from "../../ui/widget-frame.js";
+import {manifest} from "./manifest.js";
+
+const visibleRows: Record<SizeClass, number> = {
+    compact: 2,
+    regular: 6,
+    large: 12,
+};
 
 export class TodoWidget {
-    readonly actor = new St.BoxLayout({
-        orientation: Clutter.Orientation.VERTICAL,
-        style_class: "lm-todo",
-    });
-    private readonly header = new St.BoxLayout({
-        orientation: Clutter.Orientation.HORIZONTAL,
-        style_class: "lm-widget-header",
-    });
-    private readonly icon = new St.Icon({
-        icon_name: "view-list-symbolic",
-        style_class: "lm-widget-icon",
-    });
-    private readonly title = new St.Label({style_class: "lm-todo-title"});
+    private readonly frame;
+    private readonly reader = new GioFileContentReader();
     private readonly list = new St.BoxLayout({
         orientation: Clutter.Orientation.VERTICAL,
-        style_class: "lm-todo-list",
+        clip_to_allocation: true,
+        y_expand: true,
     });
-    private readonly addRow = new St.BoxLayout({
-        orientation: Clutter.Orientation.HORIZONTAL,
-        style_class: "lm-todo-add-row",
-    });
+    private readonly status = new St.Label({style_class: "lm-todo-status"});
     private readonly entry = new St.Entry({
-        hint_text: "Add task",
+        hint_text: _("Add task"),
         style_class: "lm-todo-entry",
         can_focus: true,
         reactive: true,
-    });
-    private readonly addButton = new St.Button({
-        label: "Add",
-        style_class: "lm-todo-button",
-        reactive: true,
-        can_focus: true,
+        x_expand: true,
     });
     private config: WidgetInstanceConfig;
-    private rows: InstanceType<typeof St.Label>[] = [];
+    private contents = "";
+    private sizeClass: SizeClass = "regular";
+    private pending: Gio.Cancellable | null = null;
     private destroyed = false;
-    private writing = false;
 
-    constructor(config: WidgetInstanceConfig) {
-        this.config = config;
-        this.header.add_child(this.icon);
-        this.header.add_child(this.title);
-        this.actor.add_child(this.header);
-        this.actor.add_child(this.list);
-        this.addRow.add_child(this.entry);
-        this.addRow.add_child(this.addButton);
-        this.actor.add_child(this.addRow);
-        this.addButton.connect("clicked", () => {
-            void this.addTask();
+    constructor(context: WidgetContext) {
+        this.config = context.config;
+        this.frame = createWidgetFrame({
+            theme: context.theme,
+            style: this.config.style,
+            title: _(manifest.label),
+            icon: manifest.icon,
+            className: "lm-todo",
         });
-        this.entry.connect("key-press-event", (_actor, event) => {
-            if (event.get_key_unicode() === "\r" || event.get_key_unicode() === "\n") {
-                void this.addTask();
-                return Clutter.EVENT_STOP;
+        const addRow = new St.BoxLayout({style_class: "lm-todo-add-row"});
+        const add = new St.Button({
+            label: _("Add"),
+            style_class: "button lm-todo-button",
+            can_focus: true,
+            reactive: true,
+        });
+        const newTask = () => {
+            const text = this.entry.get_text().trim();
+            if (text) {
+                void this.write(
+                    (contents) => appendTodoLine(contents, text),
+                    text,
+                );
             }
-            return Clutter.EVENT_PROPAGATE;
-        });
-        this.render([]);
+        };
+        add.connect("clicked", newTask);
+        this.entry.clutter_text.connect("activate", newTask);
+        addRow.add_child(this.entry);
+        addRow.add_child(add);
+        this.frame.body.add_child(addRow);
+        this.frame.body.add_child(this.status);
+        this.frame.body.add_child(this.list);
+        this.render();
+    }
+
+    get actor() {
+        return this.frame.root;
     }
 
     update(config: WidgetInstanceConfig): void {
-        if (!this.destroyed) {
-            this.config = config;
-            this.render([]);
+        if (
+            resolveWidgetFile("todo", config.config) !==
+            resolveWidgetFile("todo", this.config.config)
+        ) {
+            this.pending?.cancel();
+            this.pending = null;
+            this.contents = "";
+        }
+        this.config = config;
+        this.frame.updateStyle(config.style);
+        this.render();
+    }
+
+    setSizeClass(sizeClass: SizeClass): void {
+        if (sizeClass !== this.sizeClass) {
+            this.sizeClass = sizeClass;
+            this.render();
         }
     }
 
     updateContents(contents: string): void {
-        if (!this.destroyed) {
-            this.render(parseTodo(contents));
+        if (
+            contents !== this.contents ||
+            this.status.get_text() !== _("No open tasks")
+        ) {
+            this.contents = contents;
+            this.render();
         }
     }
 
-    showError(message = "Unable to read todo list"): void {
-        if (!this.destroyed) {
-            this.title.set_text(message);
-        }
+    showError(message = _("Unable to read todo list")): void {
+        this.status.set_text(message);
+        this.status.visible = true;
     }
 
     destroy(): void {
-        if (this.destroyed) {
-            return;
-        }
         this.destroyed = true;
-        this.actor.destroy();
-        this.rows = [];
+        this.pending?.cancel();
+        this.pending = null;
+        this.frame.destroy();
     }
 
-    private render(items: ReturnType<typeof parseTodo>): void {
-        const raw = this.config.config;
-        const includeCompleted = raw.includeCompleted === true;
-        const limit =
-            typeof raw.limit === "number" && Number.isFinite(raw.limit)
-                ? Math.max(1, Math.min(50, Math.round(raw.limit)))
+    private render(): void {
+        const config = this.config.config;
+        const count =
+            typeof config.limit === "number" && Number.isFinite(config.limit)
+                ? Math.max(1, Math.round(config.limit))
                 : 8;
-        const visible = visibleTodos(items, includeCompleted, limit);
-        this.title.set_text(visible.length ? "Todo" : "No open tasks");
-        for (const row of this.rows) {
-            row.destroy();
+        const limit = Math.min(count, visibleRows[this.sizeClass]);
+        this.list.destroy_all_children();
+        let shown = 0;
+        for (const [index, line] of this.contents.split(/\r?\n/).entries()) {
+            const item = parseTodo(line)[0];
+            if (!item || (item.completed && config.includeCompleted !== true)) {
+                continue;
+            }
+            const row = new St.Button({
+                label: `${item.completed ? "✓" : "○"} ${item.priority ?? ""} ${item.text}`,
+                accessible_name: item.completed
+                    ? _("Mark task incomplete")
+                    : _("Complete task"),
+                style_class: "lm-todo-row",
+                reactive: true,
+                can_focus: true,
+                x_align: Clutter.ActorAlign.START,
+            });
+            row.connect("clicked", () => {
+                void this.write((contents) =>
+                    toggleTodoLine(contents, index, line),
+                );
+            });
+            this.list.add_child(row);
+            shown++;
+            if (shown >= limit) {
+                break;
+            }
         }
-        this.rows = visible.map((item) => this.createRow(item));
+        this.status.set_text(_("No open tasks"));
+        this.status.visible = shown === 0 && this.sizeClass !== "compact";
     }
 
-    private createRow(item: TodoViewItem): InstanceType<typeof St.Label> {
-        const row = new St.Label({style_class: "lm-todo-row"});
-        row.set_text(
-            `${item.completed ? "✓" : "○"} ${item.priority ?? ""} ${item.text}`,
-        );
-        this.list.add_child(row);
-        return row;
-    }
-
-    private async addTask(): Promise<void> {
-        if (this.destroyed || this.writing) {
+    private async write(
+        edit: (contents: string) => string,
+        clear?: string,
+    ): Promise<void> {
+        if (this.destroyed || this.pending) {
             return;
         }
-        const text = this.entry.get_text().trim();
-        const rawPath = this.config.config.path;
-        const path =
-            typeof rawPath === "string" && rawPath.trim()
-                ? rawPath
-                : GLib.build_filenamev([GLib.get_home_dir(), "todo.txt"]);
-        if (!text) {
+        const path = resolveWidgetFile("todo", this.config.config);
+        if (!path) {
             return;
         }
-        this.writing = true;
+        const cancellable = new Gio.Cancellable();
+        this.pending = cancellable;
         try {
-            let current = "";
-            const reader = new GioFileContentReader();
-            try {
-                current = await reader.read(path);
-            } catch (error) {
-                // Only treat a missing file as an empty todo list. Do not silently
-                // overwrite a file that exists but cannot be read.
-                if (Gio.File.new_for_path(path).query_exists(null)) {
-                    throw error;
+            const updated = await this.reader.updateAtomic(
+                path,
+                edit,
+                cancellable,
+            );
+            if (!this.destroyed && !cancellable.is_cancelled()) {
+                if (
+                    clear !== undefined &&
+                    this.entry.get_text().trim() === clear
+                ) {
+                    this.entry.set_text("");
                 }
+                this.updateContents(updated);
             }
-            if (this.destroyed) {
-                return;
+        } catch {
+            if (!this.destroyed && !cancellable.is_cancelled()) {
+                this.showError(
+                    _("Could not save tasks. The file may have changed."),
+                );
             }
-            const separator =
-                current.length === 0 || current.endsWith("\n") ? "" : "\n";
-            const updated = `${current}${separator}${text}\n`;
-            await reader.writeAtomic(path, updated);
-            if (!this.destroyed) {
-                this.entry.set_text("");
-                this.render(parseTodo(updated));
-            }
-        } catch (error) {
-            this.showError(`Unable to add task: ${String(error)}`);
         } finally {
-            this.writing = false;
+            if (this.pending === cancellable) {
+                this.pending = null;
+            }
         }
     }
 }
 
-export const create = ({config}: {config: WidgetInstanceConfig}): TodoWidget =>
-    new TodoWidget(config);
+export const create = (context: WidgetContext): TodoWidget =>
+    new TodoWidget(context);

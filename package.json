@@ -17,6 +17,7 @@
         "test": "node scripts/test.mjs",
         "pack": "node scripts/pack.mjs",
         "verify-pack": "node scripts/verify-pack.mjs",
+        "site:build": "node scripts/build-site.mjs",
         "install-local": "npm run build && npm run pack && gnome-extensions install --force build/gaurav7902@thegorav.xyz.shell-extension.zip",
         "nested": "make nested",
         "logs": "make logs"

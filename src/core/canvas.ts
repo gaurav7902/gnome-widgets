@@ -1,42 +1,58 @@
 import St from "gi://St";
 import * as Main from "resource:///org/gnome/shell/ui/main.js";
 import {Signals} from "./lifecycle.js";
+import {RateLimitedLogger} from "./log.js";
 import type {WidgetActor} from "./registry.js";
-import type {Rect, WorkArea} from "../lib/layout.js";
+import {clampRect, type Rect, type WorkArea} from "../lib/layout.js";
 
 export type {WorkArea};
 
 export class Canvas {
-    readonly actor = new St.Widget({
-        reactive: false,
-        can_focus: false,
-        style_class: "lm-canvas",
-    });
+    private actor: InstanceType<typeof St.Widget> | null = null;
     private readonly signals = new Signals();
-    private readonly children = new Set<WidgetActor>();
-    private readonly layouts = new Map<WidgetActor, Rect>();
+    private readonly logger = new RateLimitedLogger();
     private readonly relayoutListeners = new Set<() => void>();
 
     enable(): void {
-        Main.layoutManager._backgroundGroup.add_child(this.actor);
-        const monitorsChanged = Main.layoutManager.connect(
-            "monitors-changed",
-            () => this.relayout(),
-        );
-        this.signals.add({
-            disconnect: () => Main.layoutManager.disconnect(monitorsChanged),
+        if (this.actor) {
+            return;
+        }
+        const layout = Main.layoutManager;
+        const background = layout._backgroundGroup;
+        if (typeof background?.add_child !== "function") {
+            throw new Error(
+                "GNOME Shell desktop background group is unavailable",
+            );
+        }
+        const actor = new St.Widget({
+            reactive: false,
+            can_focus: false,
+            style_class: "lm-canvas",
         });
-        this.relayout();
+        this.actor = actor;
+        background.add_child(actor);
+
+        const signal = layout.connect("monitors-changed", () => {
+            for (const listener of this.relayoutListeners) {
+                this.logger.guard("canvas-relayout", listener);
+            }
+        });
+        this.signals.add({
+            disconnect: () =>
+                this.logger.guard("canvas-disconnect", () =>
+                    layout.disconnect(signal),
+                ),
+        });
     }
 
     addChild(child: WidgetActor): void {
-        this.children.add(child);
-        this.actor.add_child?.(child);
+        this.actor?.add_child?.(child);
     }
 
     setLayout(child: WidgetActor, rect: Rect): void {
-        this.layouts.set(child, rect);
-        this.applyLayout(child, rect);
+        const {x, y, w, h} = clampRect(rect, this.workArea);
+        child.set_position(x, y);
+        child.set_size?.(w, h);
     }
 
     subscribeRelayout(listener: () => void): () => void {
@@ -44,60 +60,33 @@ export class Canvas {
         return () => this.relayoutListeners.delete(listener);
     }
 
-    raise(child: WidgetActor): void {
-        this.actor.set_child_above_sibling?.(child, null);
-    }
-
-    relayout(): void {
-        for (const child of this.children) {
-            const rect = this.layouts.get(child);
-            if (rect) {
-                this.applyLayout(child, rect);
-            }
-        }
-        for (const listener of this.relayoutListeners) {
-            listener();
-        }
-    }
-
     get workArea(): WorkArea {
-        const monitor = Main.layoutManager.primaryMonitor;
-        const layoutMgr = Main.layoutManager as unknown as {
-            getWorkAreaForPrimaryMonitor?: () => {
+        const layout = Main.layoutManager as typeof Main.layoutManager & {
+            primaryIndex?: number;
+            getWorkAreaForMonitor?: (index: number) => {
                 x: number;
                 y: number;
                 width: number;
                 height: number;
             };
         };
-        const workArea =
-            typeof layoutMgr.getWorkAreaForPrimaryMonitor === "function"
-                ? layoutMgr.getWorkAreaForPrimaryMonitor()
-                : monitor;
-        return {
-            x: workArea.x,
-            y: workArea.y + 40,
-            w: workArea.width,
-            h: Math.max(0, workArea.height - 40),
-        };
+        const monitor = layout.primaryMonitor;
+        if (!monitor) {
+            return {x: 0, y: 0, w: 0, h: 0};
+        }
+        const area =
+            layout.primaryIndex === undefined
+                ? monitor
+                : (layout.getWorkAreaForMonitor?.(layout.primaryIndex) ??
+                  monitor);
+        return {x: area.x, y: area.y, w: area.width, h: area.height};
     }
 
     disable(): void {
         this.signals.disconnectAll();
-        Main.layoutManager._backgroundGroup.remove_child(this.actor);
-        this.actor.destroy();
-        this.children.clear();
-        this.layouts.clear();
         this.relayoutListeners.clear();
-    }
-
-    private applyLayout(child: WidgetActor, rect: Rect): void {
-        if (child.destroyed) {
-            this.children.delete(child);
-            this.layouts.delete(child);
-            return;
-        }
-        child.set_position(rect.x, rect.y);
-        child.set_size?.(rect.w, rect.h);
+        const actor = this.actor;
+        this.actor = null;
+        actor?.destroy();
     }
 }

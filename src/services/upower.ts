@@ -22,22 +22,15 @@ export interface BatterySnapshot {
 
 export class UPowerBatteryService {
     private readonly listeners = new Set<(snapshot: BatterySnapshot) => void>();
-    private readonly connection: {disconnect(): void};
+    private connection: {disconnect(): void} | null = null;
+    private snapshot: BatterySnapshot | null = null;
     private destroyed = false;
 
     constructor(
-        source: PowerDeviceSource,
+        private readonly source: PowerDeviceSource,
         private readonly onError: (error: unknown) => void = (error) =>
             console.warn(`UPower update failed: ${String(error)}`),
-    ) {
-        this.connection = source.connect((devices) => {
-            try {
-                this.emit(devices);
-            } catch (error) {
-                this.onError(error);
-            }
-        });
-    }
+    ) {}
 
     acquire(listener: (snapshot: BatterySnapshot) => void): {
         release(): void;
@@ -46,12 +39,22 @@ export class UPowerBatteryService {
             throw new Error("UPowerBatteryService has been destroyed");
         }
         this.listeners.add(listener);
+        if (!this.connection) {
+            this.connection = this.source.connect((devices) =>
+                this.emit(devices),
+            );
+        } else if (this.snapshot) {
+            this.notify(listener, this.snapshot);
+        }
         let released = false;
         return {
             release: () => {
                 if (!released) {
                     released = true;
                     this.listeners.delete(listener);
+                    if (this.listeners.size === 0) {
+                        this.disconnect();
+                    }
                 }
             },
         };
@@ -62,7 +65,7 @@ export class UPowerBatteryService {
             return;
         }
         this.destroyed = true;
-        this.connection.disconnect();
+        this.disconnect();
         this.listeners.clear();
     }
 
@@ -89,9 +92,70 @@ export class UPowerBatteryService {
         const peripherals = normalized
             .filter((device) => device !== primary)
             .slice(0, 8);
-        const snapshot = {primary, peripherals};
+        this.snapshot = {primary, peripherals};
         for (const listener of this.listeners) {
-            listener(snapshot);
+            this.notify(listener, this.snapshot);
         }
     }
+
+    private notify(
+        listener: (snapshot: BatterySnapshot) => void,
+        snapshot: BatterySnapshot,
+    ): void {
+        try {
+            listener(snapshot);
+        } catch (error) {
+            this.onError(error);
+        }
+    }
+
+    private disconnect(): void {
+        this.connection?.disconnect();
+        this.connection = null;
+        this.snapshot = null;
+    }
+}
+
+export function decodeDisplayBattery(
+    properties: Record<string, unknown>,
+): PowerDeviceSnapshot[] {
+    // DisplayDevice can represent a UPS. Lumen shows the system battery here.
+    if (
+        properties.Type !== 2 ||
+        properties.IsPresent !== true ||
+        typeof properties.Percentage !== "number" ||
+        !Number.isFinite(properties.Percentage)
+    ) {
+        return [];
+    }
+    const state =
+        properties.State === 1
+            ? "charging"
+            : properties.State === 2
+              ? "discharging"
+              : properties.State === 4
+                ? "full"
+                : "unknown";
+    const estimate =
+        state === "charging"
+            ? properties.TimeToFull
+            : state === "discharging"
+              ? properties.TimeToEmpty
+              : null;
+    const seconds = typeof estimate === "bigint" ? Number(estimate) : estimate;
+    return [
+        {
+            id: "display-battery",
+            name: "Battery",
+            kind: "laptop",
+            percentage: properties.Percentage,
+            state,
+            timeSeconds:
+                typeof seconds === "number" &&
+                Number.isSafeInteger(seconds) &&
+                seconds > 0
+                    ? seconds
+                    : null,
+        },
+    ];
 }

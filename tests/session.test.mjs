@@ -1,20 +1,19 @@
 import assert from "node:assert";
 import {resetSessionState} from "../dist/core/session.js";
 
-let setBooleanCalled = false;
-let lastKey = null;
-let lastValue = null;
-
 const fakeSettings = {
+    editMode: true,
     set_boolean(key, value) {
-        setBooleanCalled = true;
-        lastKey = key;
-        lastValue = value;
+        assert.strictEqual(key, "edit-mode");
+        this.editMode = value;
+        return true;
     },
 };
 
 resetSessionState(fakeSettings);
-assert.strictEqual(setBooleanCalled, true);
-assert.strictEqual(lastKey, "edit-mode");
-assert.strictEqual(lastValue, false);
+assert.strictEqual(fakeSettings.editMode, false);
+assert.throws(
+    () => resetSessionState({set_boolean: () => false}),
+    /clear edit mode/,
+);
 console.log("session.test.mjs passed");

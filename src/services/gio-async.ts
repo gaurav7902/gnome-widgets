@@ -10,8 +10,8 @@ Gio._promisify(
 );
 Gio._promisify(
     Gio.File.prototype,
-    "replace_contents_async",
-    "replace_contents_finish",
+    "make_directory_async",
+    "make_directory_finish",
 );
 Gio._promisify(
     Gio.File.prototype,
@@ -23,3 +23,5 @@ Gio._promisify(
     "next_files_async",
     "next_files_finish",
 );
+
+Gio._promisify(Gio.FileEnumerator.prototype, "close_async", "close_finish");

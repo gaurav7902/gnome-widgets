@@ -1,4 +1,9 @@
-import {migrate, parse, validate, type LumenConfig} from "./config.js";
+import {
+    CURRENT_SCHEMA_VERSION,
+    migrate,
+    validate,
+    type LumenConfig,
+} from "./config.js";
 
 export interface ConfigEditorOptions {
     debounceMs?: number;
@@ -26,22 +31,13 @@ export class ConfigEditor {
     }
 
     importJson(json: string): boolean {
-        try {
-            const raw: unknown = JSON.parse(json);
-            this.config = migrate(
-                raw,
-                typeof raw === "object" &&
-                    raw !== null &&
-                    "version" in raw &&
-                    typeof raw.version === "number"
-                    ? raw.version
-                    : 1,
-            );
-            this.schedule();
-            return true;
-        } catch {
+        const imported = importConfig(json);
+        if (!imported) {
             return false;
         }
+        this.config = imported;
+        this.schedule();
+        return true;
     }
 
     exportJson(): string {
@@ -77,7 +73,25 @@ export class ConfigEditor {
 export const importConfig = (json: string): LumenConfig | null => {
     try {
         const raw: unknown = JSON.parse(json);
-        return validate(raw);
+        if (!isRecord(raw) || !isRecord(raw.profiles)) {
+            return null;
+        }
+        const version = raw.version ?? CURRENT_SCHEMA_VERSION;
+        if (
+            typeof version !== "number" ||
+            !Number.isInteger(version) ||
+            version < 1 ||
+            version > CURRENT_SCHEMA_VERSION ||
+            !Object.values(raw.profiles).every(
+                (profile) =>
+                    isRecord(profile) &&
+                    (profile.widgets === undefined ||
+                        Array.isArray(profile.widgets)),
+            )
+        ) {
+            return null;
+        }
+        return migrate(raw, version);
     } catch {
         return null;
     }
@@ -85,3 +99,7 @@ export const importConfig = (json: string): LumenConfig | null => {
 
 export const exportConfig = (config: unknown): string =>
     JSON.stringify(validate(config), null, 2);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === "object" && value !== null && !Array.isArray(value);
+}

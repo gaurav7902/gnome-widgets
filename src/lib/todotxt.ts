@@ -30,3 +30,37 @@ export const parseTodo = (contents: string): TodoItem[] =>
 
 export const serializeTodo = (items: readonly TodoItem[]): string =>
     `${items.map((item) => item.raw).join("\n")}\n`;
+
+export function appendTodoLine(contents: string, input: string): string {
+    const line = input
+        .trim()
+        .replace(/[\r\n]+/g, " ")
+        .slice(0, 4096);
+    if (!line) {
+        return contents;
+    }
+    const ending = contents.includes("\r\n") ? "\r\n" : "\n";
+    const separator =
+        contents.length === 0 || contents.endsWith("\n") ? "" : ending;
+    return contents + separator + line + ending;
+}
+
+export function toggleTodoLine(
+    contents: string,
+    index: number,
+    expected: string,
+): string {
+    const lines = contents.split(/(\r\n|\n)/);
+    if (
+        !Number.isInteger(index) ||
+        index < 0 ||
+        lines[index * 2] !== expected ||
+        !expected.trim()
+    ) {
+        throw new Error("Task changed on disk");
+    }
+    lines[index * 2] = /^x\s+/i.test(expected)
+        ? expected.replace(/^x\s+/i, "")
+        : `x ${expected}`;
+    return lines.join("");
+}

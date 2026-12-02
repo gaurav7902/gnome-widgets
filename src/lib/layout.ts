@@ -175,3 +175,14 @@ function clamp01(value: number): number {
 function clamp(value: number, min: number, max: number): number {
     return Math.min(max, Math.max(min, Number.isFinite(value) ? value : min));
 }
+
+export type SizeClass = "compact" | "regular" | "large";
+
+export function sizeClassForRect(rect: Size, standard: Size): SizeClass {
+    if (rect.w < standard.w * 0.8 || rect.h < standard.h * 0.8) {
+        return "compact";
+    }
+    return rect.w >= standard.w * 1.25 && rect.h >= standard.h * 1.25
+        ? "large"
+        : "regular";
+}

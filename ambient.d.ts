@@ -14,22 +14,11 @@ declare class TextEncoder {
 }
 
 declare module "resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js" {
+    import type {Settings} from "gi://Gio";
     export class ExtensionPreferences {
         readonly metadata: {uuid: string};
         path: string;
-        getSettings(schema?: string): {
-            get_string(key: string): string;
-            get_strv(key: string): string[];
-            get_boolean(key: string): boolean;
-            set_boolean(key: string, value: boolean): void;
-            set_string(key: string, value: string): void;
-            bind(
-                key: string,
-                object: unknown,
-                property: string,
-                flags: number,
-            ): void;
-        };
+        getSettings(schema?: string): Settings;
     }
 }
 
@@ -124,22 +113,15 @@ declare module "gi://Gtk" {
     export default Gtk;
 }
 declare module "resource:///org/gnome/shell/extensions/extension.js" {
-    import type {File} from "gi://Gio";
+    export {gettext} from "@girs/gnome-shell/extensions/extension";
+    import type {File, Settings} from "gi://Gio";
     export class Extension {
         readonly metadata: {uuid: string};
         constructor(metadata: {uuid: string});
         path: string;
         openPreferences(): void;
         getStylesheet(): File | null;
-        getSettings(schema?: string): {
-            get_string(key: string): string;
-            get_strv(key: string): string[];
-            get_boolean(key: string): boolean;
-            set_boolean(key: string, value: boolean): void;
-            set_string(key: string, value: string): void;
-            connect(signal: string, callback: () => void): number;
-            disconnect(id: number): void;
-        };
+        getSettings(schema?: string): Settings;
     }
 }
 
@@ -169,6 +151,12 @@ declare module "resource:///org/gnome/shell/ui/main.js" {
         ): void;
         removeKeybinding(name: string): void;
     };
+    interface SignalSource {
+        connect(signal: string, callback: () => void): number;
+        disconnect(id: number): void;
+    }
+    export const overview: SignalSource;
+    export const sessionMode: SignalSource & {readonly isLocked: boolean};
     export const panel: {
         addToStatusArea(name: string, indicator: unknown): void;
     };
@@ -349,7 +337,7 @@ declare module "gi://GLib" {
         PRIORITY_DEFAULT_IDLE: number;
         get_home_dir(): string;
         build_filenamev(parts: string[]): string;
-        Bytes: {new(data: Uint8Array): unknown};
+        Bytes: {new (data: Uint8Array): unknown};
         Source: {remove(id: number): void};
     };
     export default GLib;

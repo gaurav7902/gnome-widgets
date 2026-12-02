@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {sizeClassForRect} from "../dist/lib/layout.js";
 import {
     anchorOffset,
     clampRect,
@@ -13,6 +14,11 @@ import {
     snap,
     snapRect,
 } from "../dist/lib/layout.js";
+import {
+    resetWidgetRects,
+    widgetPlacement,
+    widgetRect,
+} from "../dist/lib/widget-layout.js";
 
 const area = {x: 10, y: 20, w: 1000, h: 800};
 const rect = {x: 100, y: 120, w: 200, h: 100};
@@ -59,6 +65,32 @@ assert.deepEqual(clampRect({...rect, x: -100, y: 900}, area), {
     h: 100,
 });
 assert.deepEqual(clampRect({x: 0, y: 0, w: 2000, h: 2000}, area), area);
+const clock = {
+    id: "clock-1",
+    type: "clock",
+    anchor: "bottom-right",
+    pos: {x: 1, y: 1},
+    size: {w: 25, h: 25},
+};
+const sizing = {defaultSize: {w: 320, h: 150}, minSize: {w: 160, h: 80}};
+const resetRect = resetWidgetRects([clock], area, () => sizing)[0].rect;
+assert.equal(widgetPlacement(resetRect, area).anchor, "top-left");
+assert.deepEqual(
+    widgetRect(widgetPlacement(resetRect, area), area, sizing.minSize),
+    resetRect,
+);
+assert.deepEqual({w: resetRect.w, h: resetRect.h}, sizing.defaultSize);
+assert.deepEqual(widgetRect(clock, area, sizing.minSize), {
+    x: 850,
+    y: 740,
+    w: 160,
+    h: 80,
+});
+const smallerMonitor = {x: -1920, y: 40, w: 1920, h: 1040};
+assert.deepEqual(
+    widgetRect({...clock, size: {w: 3840, h: 2160}}, smallerMonitor),
+    smallerMonitor,
+);
 assert.equal(snap(24, 20), 20);
 assert.equal(snap(26, 20), 20);
 assert.equal(snap(35, 20), 40);
@@ -172,3 +204,9 @@ for (const gap of [0, 1, 10, 100]) {
 }
 
 console.log("layout tests passed");
+
+const standard = {w: 320, h: 150};
+assert.equal(sizeClassForRect({w: 160, h: 80}, standard), "compact");
+assert.equal(sizeClassForRect(standard, standard), "regular");
+assert.equal(sizeClassForRect({w: 400, h: 188}, standard), "large");
+assert.equal(sizeClassForRect({w: 400, h: 100}, standard), "compact");

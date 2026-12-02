@@ -148,7 +148,7 @@ export const contrastRatio = (
 export const presetPalette = (
     preset: PalettePreset,
     scheme: ColorScheme,
-    accent: Accent,
+    accent: Accent | undefined,
     custom?: CustomPalette,
 ): Palette => {
     const selected =
@@ -157,11 +157,15 @@ export const presetPalette = (
             : preset === "custom"
               ? customPalette(custom)
               : basePalettes[preset];
-    return {
-        ...selected,
-        accent: accent.value,
-        accentText: accent.text,
-    };
+    const accentColor = accent?.value ?? selected.accent;
+    const preferredText = accent?.text ?? selected.accentText;
+    const accentText =
+        contrastRatio(preferredText, accentColor) >= 4.5
+            ? preferredText
+            : contrastRatio("#ffffff", accentColor) >= 4.5
+              ? "#ffffff"
+              : "#141218";
+    return {...selected, accent: accentColor, accentText};
 };
 
 export class Theme {
@@ -171,18 +175,23 @@ export class Theme {
 
     constructor(
         readonly scheme: ColorScheme = "dark",
-        accentName = "blue",
+        readonly accentName?: string,
         readonly preset: PalettePreset = "system",
         custom?: CustomPalette,
         style: unknown = {},
     ) {
         this.accent = accentFor(accentName);
-        this.palette = presetPalette(preset, scheme, this.accent, custom);
+        this.palette = presetPalette(
+            preset,
+            scheme,
+            accentName ? this.accent : undefined,
+            custom,
+        );
         this.style = validateStyleOverrides(style);
     }
 
     styleFor(overrides: Partial<StyleOverrides> = {}): string {
-        const style = {...this.style, ...validateStyleOverrides(overrides)};
+        const style = validateStyleOverrides({...this.style, ...overrides});
         const surface = hexWithAlpha(
             this.palette.surface,
             style.opacity === null ? 1 : style.opacity,
@@ -277,7 +286,7 @@ function luminance([red, green, blue]: [number, number, number]): number {
 
 function hexWithAlpha(hex: string, alpha: number): string {
     const [red, green, blue] = parseColor(hex);
-    return `rgb(${red} ${green} ${blue} / ${Math.round(alpha * 100)}%)`;
+    return `rgba(${red}, ${green}, ${blue}, ${Number(alpha.toFixed(3))})`;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

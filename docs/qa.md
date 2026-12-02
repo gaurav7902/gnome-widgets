@@ -1,155 +1,105 @@
-# QA checklist
+# Lumen QA
 
-## M0 — Bootstrap
+## Verified baseline
 
-1. Run `npm run build && npm run pack`.
-2. Install the generated `build/gaurav7902@thegorav.xyz.shell-extension.zip`
-   with `gnome-extensions install`.
-3. Enable and disable the extension from GNOME Extensions. Confirm the blue
-   rounded rectangle appears and disappears without journal errors.
-4. Repeat enable/disable 20 times. Compare the background group child count
-   before and after; it must be unchanged.
-5. Disable while the desktop is visible and confirm the desktop context menu
-   still receives pointer input.
+G1 and G2 were approved on 2026-12-02 using a 1920×1080 headless GNOME Shell
+51.0 session. The test package ran with a private D-Bus session, Wayland
+display, test files, and a keyfile settings backend.
 
-## M1 — Core runtime
+| Area                     | Observed result                                                                                                                                                                                                                                                                        |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Session safety (R0)      | Stale edit mode cleared at enable. Thirty edit toggles and 20 enable/disable cycles passed. Virtual input exercised a drag, exit, and disable during a drag.                                                                                                                           |
+| Layout (R1)              | Ten widgets added and reset without overlapping actor bounds. A repeated reset stayed in place. An immediate disable preserved a saved move and reset.                                                                                                                                 |
+| Frames and themes (R2)   | Clock had a clipped card and native header spacing. Three sizes, light and dark themes, accent, tier, opacity, and radius changed in place.                                                                                                                                            |
+| Widgets (R3)             | Eight supported widgets passed at minimum, default, and large sizes in both themes. System received live samples. Calendar navigation, keyboard input, Todo add and completion, Text file changes, Timer persistence, Photos image filtering, and the desktop no-battery state passed. |
+| Cleanup (R3)             | All 20 repeated lifecycle cycles had stable actor counts and released the shared ticker.                                                                                                                                                                                               |
+| Layout editor (R4)       | Virtual pointer and keyboard exercised drag, minimum-size resizing, commit on release, undo/redo, layout lock, nudge, Escape, Overview, and disable during a drag. A simulated unlock-dialog mode also closed the editor.                                                              |
+| Preferences (R5)         | GNOME Extensions opened the packaged preferences. Live settings and creating a profile worked. Temporary files supplied to the chooser response exercised export, re-import, and the inline malformed-file error on disk.                                                              |
+| Automated release checks | Typecheck, lint, format, and all 30 test files passed. The archive was verified against the build output and passed a ZIP integrity check.                                                                                                                                             |
 
-1. Change `profiles-json` with `gsettings` while the extension is enabled and
-   confirm the extension remains enabled and the current canvas actor is not
-   recreated.
-2. Set malformed JSON in `profiles-json`, reload the extension, and confirm it
-   starts with the default profile and logs at most one warning for the input.
-3. Resize a nested shell or unplug/reconnect a monitor and confirm the canvas
-   remains present without shell errors.
-4. Right-click an empty desktop area and confirm the GNOME background menu still
-   opens.
+The public screenshots are in [website/assets](../website/assets/). Session
+logs from the local run are generated under `build/` and should stay untracked.
+The isolated Shell reported an unavailable system wallpaper and accessibility
+services during some runs.
 
-## M2 — Design system foundation
+## Remaining coverage
 
-1. Enable the extension with the system light scheme and verify cards/components
-   use the light palette.
-2. Switch between light and dark scheme while enabled and confirm the active
-   theme updates without restarting the shell.
-3. Test the Nord, Dracula, and Gruvbox presets with every available accent.
-4. Set text scale, radius, opacity, and palette overrides to invalid values and
-   confirm they are clamped or safely reset.
-5. Confirm body text remains readable against each palette surface in both
-   light and dark schemes.
-6. Verify Card surfaces render with the expected solid (tier 0) and
-   translucent/shadowed (tier 1) appearance.
-7. Change radius and opacity overrides while a Card is visible and confirm the
-   actor updates without being recreated.
-8. Render RingGauge values at 0%, 50%, and 100%; confirm the track, accent, and
-   diameter remain stable and invalid values are clamped.
-9. Render Sparkline with empty, constant, increasing, and decreasing samples;
-   confirm it remains bounded and does not throw.
-10. Render Bar at 0%, 50%, 100%, and invalid values; confirm values are clamped
-    and track/accent colors remain readable.
-11. Enable reduced motion and confirm component transitions are immediate.
-12. Disable reduced motion and confirm standard transitions use the 150/200/250
-    ms timing tokens.
-13. Check caption, body, title, display, and tabular-number styles in both
-    light and dark schemes. Tabular numbers intentionally use a monospace
-    fallback because St does not support `font-feature-settings`.
+- GNOME Shell 48, 49, and 50.
+- A physical laptop battery with changing charge state and time estimates.
+- Live monitor resizing from 4K to 1080p and physical lock/unlock.
+- Manual navigation of the native file chooser and portal.
+- Original crash reproduction or backtrace. See [the crash record](spikes/edit-crash.md).
 
-## M3 — Layout mathematics
+## Repeat the checks
 
-1. Verify normalized positions restore proportionally when moving between
-   1080p and 4K work areas.
-2. Verify all nine anchors place widget centers/edges correctly.
-3. Verify snap steps, work-area clamping, overlap gaps, and grid conversion
-   behave as expected.
-4. In edit mode, verify arrow nudging moves one grid unit and Shift+arrow moves
-   ten; verify undo and redo restore the previous widget arrangement.
-5. Verify locked widgets do not begin drags, overlapping moves snap back when
-   overlap is disabled, and GSettings is written only on drag release.
-6. Enable edit mode, drag a widget to a new location, exit edit mode, and
-   reload the extension. Confirm it remains at the moved location rather than
-   returning to the origin.
-7. In a Todo widget configured with a writable todo.txt path, enter a task and
-   press Add. Confirm it is appended without losing existing lines. In a Timer
-   widget, press Start, Pause, and Reset and confirm the displayed state changes.
-8. Add a Calendar widget and use the previous, Today, and next controls. Confirm
-   the month grid and title update without restarting the extension.
-9. Add Todo and Photos widgets without custom paths. Confirm Todo watches
-   `~/todo.txt` and Photos searches `~/Pictures` and `~/Downloads` when those
-   directories exist.
+```sh
+npm run typecheck
+npm run lint
+npm run format:check
+npm test
+npm run verify-pack
+```
 
-## M4 — Configuration editor
+Run `make nested` for interactive Shell checks. It stages Lumen and its schema
+under a temporary profile in `build/` and prints `Nested profile`. Leave it
+running and watch its terminal for warnings and errors. In another terminal,
+use the printed path to address the nested session:
 
-1. Patch several preference values quickly and confirm only the debounced final
-   configuration is written.
-2. Export a profile, import it unchanged, and verify the active profile and
-   widget settings round-trip.
-3. Import malformed JSON and verify the current configuration remains unchanged
-   and an inline validation error is shown.
+```sh
+profile=/path/printed/by/make-nested
+nested() {
+    env DBUS_SESSION_BUS_ADDRESS="$(cat "$profile/bus")" \
+        XDG_CONFIG_HOME="$profile/config" XDG_DATA_HOME="$profile/data" \
+        GSETTINGS_BACKEND=keyfile GIO_USE_VFS=local "$@"
+}
+uuid=gaurav7902@thegorav.xyz
+schema=org.gnome.shell.extensions.lumen
+schema_dir="$profile/data/gnome-shell/extensions/$uuid/schemas"
+nested gnome-extensions list
+```
 
-## M5 — System parser foundation
+### Session and layout
 
-1. Verify CPU usage handles missing, malformed, and counter-wraparound input.
-2. Verify memory parsing uses `MemAvailable` when present and falls back safely.
-3. Verify network rates use deltas, clamp counter resets to zero, and do not
-   divide by zero.
-4. With only Clock enabled, verify one shared wall-clock timer is active and
-   that releasing the widget subscription removes it.
-5. Check 12-hour, 24-hour, seconds, weekday, date, and timezone formatting.
-6. Subscribe two consumers to the same system metric and confirm they share
-   one poller; release both and confirm the poller is removed.
-7. Remove a `/proc` source or run in a container without it and confirm the
-   service logs the read failure without escaping into GNOME Shell.
-8. Confirm metric history is capped at 120 samples and idle metrics do not
-   continue polling after their last subscriber is released.
-9. Verify Clock compact, regular, large, and world-clock views expose only the
-   fields appropriate to each size class; invalid world-clock entries are
-   ignored and the list is capped at four clocks.
-10. Add a Clock instance through the widget registry, confirm it refreshes at
-    the configured seconds/minutes interval, and disable it while active;
-    confirm its GLib source is removed without a shell warning.
-11. Set `profiles-json` to a profile containing an enabled Clock, reload the
-    extension, and confirm the widget is created on the canvas. Change or
-    remove the instance in `profiles-json` and confirm it updates or destroys
-    without leaving a duplicate actor.
-12. Set different anchors, normalized positions, and sizes for multiple Clock
-    instances; confirm their actors are positioned and sized correctly. Resize
-    the monitor or trigger a monitor change and confirm positions are
-    recalculated without widget recreation.
-13. Configure `toggle-edit-keybinding`, press the shortcut, and confirm
-    `edit-mode` toggles. Disable and re-enable the extension and confirm the
-    keybinding is not duplicated and is removed on disable.
-14. Confirm the Lumen panel indicator follows `show-panel-indicator`, reflects
-    edit and lock settings, exposes reset/preferences actions, and is removed
-    cleanly when the extension is disabled.
-15. Use the indicator's Add Clock action and confirm a uniquely identified Clock
-    instance appears in the active profile and survives extension reload.
-16. Add a System widget and verify CPU, Memory, and Network rows show
-    "Not available" safely before a statistics service is connected; configure
-    metric views and confirm labels and values follow the selected settings.
-17. With a System widget enabled, confirm `/proc` reads occur asynchronously,
-    values update without shell warnings, and disabling the widget releases all
-    metric subscriptions and stops further reads.
-18. Add Calendar, Battery, and Todo widgets from the panel indicator. Confirm
-    Calendar shows a 42-cell month grid, Battery shows a friendly no-battery
-    state when unavailable, and Todo shows an empty state until contents are
-    supplied.
-19. Add Text, Timer, and Photos widgets. Confirm Text preserves unknown tokens,
-    Timer displays a persistent countdown state, and Photos shows a safe empty
-    state until entries are supplied.
-20. Monitor a note or todo file, change its contents, and confirm subscribers
-    receive the new contents. Release the last subscriber and confirm the file
-    watch is cancelled; verify atomic writes report failure rather than
-    silently succeeding.
-21. Configure a Text or Todo widget with a file path and confirm the concrete
-    Gio reader updates it after an external edit. Confirm rapid changes are
-    debounced and disabling the widget cancels its file monitor.
-22. Configure Photos roots and confirm enumeration is asynchronous, depth and
-    file caps are respected, only supported image MIME types appear, and
-    removing the widget prevents late enumeration results from updating it.
+1. With Lumen disabled, set `edit-mode` to `true` in the nested profile, then
+   enable it and confirm the toolbar stays closed.
 
-## M6/M7 — Widget library foundations
+    ```sh
+    nested gsettings --schemadir "$schema_dir" set "$schema" edit-mode true
+    nested gnome-extensions enable "$uuid"
+    nested gsettings --schemadir "$schema_dir" get "$schema" edit-mode
+    ```
 
-1. Verify Calendar renders 5/6-week months, locale week starts, and today.
-2. Verify Battery clamps percentages and handles missing time estimates.
-3. Verify todo.txt preserves untouched lines and completion/priority markers.
-4. Verify Text token expansion only replaces the documented whitelist.
-5. Disable and re-enable a running Timer and verify remaining time is restored
-   from its persisted end timestamp.
+2. Toggle Arrange Widgets 30 times, including quick open/close cycles. Look
+   for Clutter allocation warnings. Enable and disable Lumen 20 times and
+   check for duplicate indicators, keybindings, widget actors, or timers.
+3. Add each offered widget, add two more instances, and run Reset layout.
+   At 1920×1080 or larger, check that widgets do not overlap and a second
+   reset gives the same positions. Record a screenshot. If possible, resize
+   from 4K to 1080p and check actor bounds.
+4. Drag a grip and resize a corner. Check Undo, Redo, Revert, and Cancel.
+   Verify locked widgets cannot move, motion stays in memory, and a release
+   persists. Disable and re-enable immediately after a release to check the
+   saved layout.
+5. Press Escape, open Overview, lock the screen, and disable Lumen during a
+   drag in separate runs. Confirm the editor exits and the pointer works.
+
+### Widgets and preferences
+
+1. Inspect all eight offered widgets at minimum, default, and larger sizes in
+   each theme. Switch desktop accent and adjust Lumen’s tier, opacity, and
+   radius with the widgets open.
+2. Use temporary files and folders. Edit a watched note, add and complete a
+   Todo task, and check that Photos lists image names. Test the no-file,
+   no-photo, and no-battery states. Check CPU, memory, and network readings.
+3. Navigate Calendar and return to Today. Start Timer, disable/re-enable
+   Lumen, and check the countdown before testing Pause and Reset.
+4. Open Preferences through GNOME Extensions. Create and switch profiles and
+   change a widget setting while Lumen is active. Export the profiles through
+   the file chooser, then import the export. Import malformed JSON and verify
+   the current profiles remain present and an inline error appears.
+
+### GitHub Pages
+
+Build with `npm run site:build` and serve `build/site/` over HTTP. Check the
+page under a project subpath, dark and light previews, narrow-screen layout,
+and the ZIP download. See [README](../README.md#github-pages) for deployment.

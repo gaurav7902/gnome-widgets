@@ -1,4 +1,6 @@
 import {defaults, parse, validate, type LumenConfig} from "../lib/config.js";
+import {Timers} from "./lifecycle.js";
+import {RateLimitedLogger} from "./log.js";
 
 export type StoreListener = (config: LumenConfig) => void;
 export interface InstancesDiff {
@@ -10,15 +12,20 @@ export interface InstancesDiff {
 
 export interface SettingsAdapter {
     get_string(key: string): string;
-    set_string(key: string, value: string): void;
+    set_string(key: string, value: string): boolean | void;
 }
 
 export class ConfigStore {
     private config: LumenConfig = defaults();
     private readonly listeners = new Set<StoreListener>();
     private readonly diffListeners = new Set<(diff: InstancesDiff) => void>();
-    private saveTimer: ReturnType<typeof setTimeout> | null = null;
-    private lastSavedJson = "";
+    private readonly timers = new Timers((callback, delay) => {
+        const id = setTimeout(callback, delay);
+        return {disconnect: () => clearTimeout(id)};
+    });
+    private readonly logger = new RateLimitedLogger();
+    private lastSavedJson: string | null = null;
+    private savePending = false;
 
     constructor(
         private readonly settings: SettingsAdapter,
@@ -83,28 +90,47 @@ export class ConfigStore {
         return () => this.listeners.delete(listener);
     }
 
-    shouldIgnoreReload(json: string): boolean {
-        return json === this.lastSavedJson;
+    reloadIfChanged(): boolean {
+        const json = this.settings.get_string(this.key);
+        if (json === this.lastSavedJson) {
+            return false;
+        }
+        this.lastSavedJson = null;
+        this.timers.cancelAll();
+        this.savePending = false;
+        this.config = parse(json);
+        return true;
     }
 
     save(): void {
-        if (this.saveTimer !== null) {
-            clearTimeout(this.saveTimer);
+        this.timers.cancelAll();
+        this.savePending = true;
+        this.timers.add(() => this.flushSave(), this.debounceMs);
+    }
+
+    private flushSave(): void {
+        if (!this.savePending) {
+            return;
         }
-        this.saveTimer = setTimeout(() => {
+        this.savePending = false;
+        this.logger.guard("save-profile", () => {
             const json = JSON.stringify(this.config);
             this.lastSavedJson = json;
-            this.settings.set_string(this.key, json);
-            this.saveTimer = null;
-        }, this.debounceMs);
+            try {
+                if (this.settings.set_string(this.key, json) === false) {
+                    throw new Error("GSettings rejected the profile write");
+                }
+            } catch (error) {
+                this.lastSavedJson = null;
+                throw error;
+            }
+        });
     }
 
     destroy(): void {
-        if (this.saveTimer !== null) {
-            clearTimeout(this.saveTimer);
-            this.saveTimer = null;
-        }
+        this.timers.cancelAll();
         this.listeners.clear();
         this.diffListeners.clear();
+        this.flushSave();
     }
 }

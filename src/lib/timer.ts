@@ -46,3 +46,33 @@ export const resetTimer = (state: TimerState): TimerState => {
         running: false,
     };
 };
+
+export function normalizeTimerState(
+    raw: unknown,
+    seconds: unknown = 300,
+): TimerState {
+    const duration = (value: unknown, fallback: number): number =>
+        typeof value === "number" && Number.isFinite(value)
+            ? Math.min(86_400, Math.max(0, Math.round(value)))
+            : fallback;
+    const fallback = duration(seconds, 300);
+    const value =
+        typeof raw === "object" && raw !== null
+            ? (raw as Partial<TimerState>)
+            : {};
+    const durationSeconds = duration(value.durationSeconds, fallback);
+    const initialDuration = duration(value.initialDuration, fallback);
+    const end = value.endTimestamp;
+    const running =
+        value.running === true &&
+        typeof end === "number" &&
+        Number.isSafeInteger(end) &&
+        end > 0 &&
+        end <= Date.now() + 86_400_000;
+    return {
+        durationSeconds,
+        initialDuration,
+        endTimestamp: running ? end : null,
+        running,
+    };
+}

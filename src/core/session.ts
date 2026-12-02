@@ -1,13 +1,9 @@
 export interface SessionSettings {
-    set_boolean(key: string, value: boolean): void;
+    set_boolean(key: string, value: boolean): boolean | void;
 }
 
 export function resetSessionState(settings: SessionSettings): void {
-    try {
-        settings.set_boolean("edit-mode", false);
-    } catch (err) {
-        console.error(
-            `[lumen-extension] Failed to reset edit-mode session state: ${String(err)}`,
-        );
+    if (settings.set_boolean("edit-mode", false) === false) {
+        throw new Error("Could not clear edit mode in GSettings");
     }
 }

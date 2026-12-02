@@ -1,4 +1,4 @@
-import Cairo from "gi://cairo";
+import Cairo from "cairo";
 import GObject from "gi://GObject";
 import St from "gi://St";
 import {sparklineScale} from "../lib/sparkline.js";

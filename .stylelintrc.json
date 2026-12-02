@@ -3,6 +3,19 @@
     "rules": {
         "custom-property-pattern": null,
         "selector-class-pattern": null,
+        "color-function-notation": "legacy",
+        "color-function-alias-notation": null,
+        "alpha-value-notation": "number",
+        "property-disallowed-list": [
+            "gap",
+            "row-gap",
+            "column-gap",
+            "display",
+            "/^flex/",
+            "/^grid/",
+            "border-style",
+            "opacity"
+        ],
         "property-no-unknown": [true, {"ignoreProperties": ["spacing"]}]
     }
 }

@@ -7,12 +7,15 @@ export interface FileMonitor {
     watch(path: string, callback: () => void): {cancel(): void};
 }
 
+interface FileListener {
+    update(contents: string): void;
+    error?(error: unknown): void;
+}
+
 export class FileContentService {
-    private readonly listeners = new Map<
-        string,
-        Set<(contents: string) => void>
-    >();
+    private readonly listeners = new Map<string, Set<FileListener>>();
     private readonly watches = new Map<string, {cancel(): void}>();
+    private readonly requests = new Map<string, symbol>();
     private destroyed = false;
 
     constructor(
@@ -26,7 +29,8 @@ export class FileContentService {
 
     acquire(
         path: string,
-        listener: (contents: string) => void,
+        update: (contents: string) => void,
+        error?: (error: unknown) => void,
     ): {
         release(): void;
     } {
@@ -34,6 +38,7 @@ export class FileContentService {
             throw new Error("FileContentService has been destroyed");
         }
         const listeners = this.listeners.get(path) ?? new Set();
+        const listener: FileListener = {update, error};
         listeners.add(listener);
         this.listeners.set(path, listeners);
         if (!this.watches.has(path)) {
@@ -62,6 +67,7 @@ export class FileContentService {
                 listeners.delete(listener);
                 if (listeners.size === 0) {
                     this.listeners.delete(path);
+                    this.requests.delete(path);
                     this.watches.get(path)?.cancel();
                     this.watches.delete(path);
                 }
@@ -88,20 +94,33 @@ export class FileContentService {
             watch.cancel();
         }
         this.watches.clear();
+        this.requests.clear();
         this.listeners.clear();
     }
 
     private async refresh(path: string): Promise<void> {
+        const request = Symbol();
+        this.requests.set(path, request);
         try {
             const contents = await this.reader.read(path);
-            if (this.destroyed) {
+            if (this.requests.get(path) !== request) {
                 return;
             }
-            for (const listener of this.listeners.get(path) ?? []) {
-                listener(contents);
+            for (const {update} of this.listeners.get(path) ?? []) {
+                update(contents);
             }
         } catch (error) {
-            this.onError(error, path);
+            if (this.requests.get(path) !== request) {
+                return;
+            }
+            const listeners = this.listeners.get(path);
+            for (const listener of listeners ?? []) {
+                if (listener.error) {
+                    listener.error(error);
+                } else {
+                    this.onError(error, path);
+                }
+            }
         }
     }
 }

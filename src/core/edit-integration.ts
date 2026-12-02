@@ -1,470 +1,330 @@
 import Clutter from "gi://Clutter";
-import St from "gi://St";
 import * as Main from "resource:///org/gnome/shell/ui/main.js";
-import type {WidgetActor} from "./registry.js";
+import {gettext as _} from "resource:///org/gnome/shell/extensions/extension.js";
+import type ClutterTypes from "@girs/clutter-14/clutter-14";
+import type {Rect, WorkArea} from "../lib/layout.js";
+import St from "../ui/st.js";
+import {EditOverlay, type OverlayPress} from "./edit-overlay.js";
 import {EditModeController, type EditableWidget} from "./editmode.js";
-import type {WorkArea} from "../lib/layout.js";
-import type {WidgetInstanceConfig} from "../lib/config.js";
+import {Signals} from "./lifecycle.js";
+import {RateLimitedLogger} from "./log.js";
+import type {WidgetTheme} from "./theme-service.js";
 
-interface DragState {
-    id: string;
-    actor: WidgetActor;
-    startX: number;
-    startY: number;
-    actorStartX: number;
-    actorStartY: number;
-    width: number;
-    height: number;
-}
+declare const global: {stage: ClutterTypes.Stage};
 
 export interface EditModeActions {
-    save(widgets: readonly EditableWidget[]): void;
-    cancel(): void;
+    commit(widgets: readonly EditableWidget[]): void;
+    preview(widgets: readonly EditableWidget[]): void;
+    close(): void;
     defaultLayout(): readonly EditableWidget[];
 }
 
 export class EditModeIntegration {
     private readonly controller: EditModeController;
-    private readonly actorMap = new Map<string, WidgetActor>();
-    private readonly buttonSignals = new Map<string, number>();
-    private readonly destroySignals = new Map<string, number>();
-    private active = false;
-    private dragState: DragState | null = null;
-    private stageCapture: number | null = null;
-    private stageRef: any = null;
+    private readonly stageSignals = new Signals();
+    private readonly sessionSignals = new Signals();
+    private readonly logger = new RateLimitedLogger();
+    private overlay: EditOverlay | null = null;
     private toolbar: InstanceType<typeof St.BoxLayout> | null = null;
+    private gesture: {input: OverlayPress; rect: Rect} | null = null;
     private baseline: EditableWidget[] = [];
-    private lastLogTime = 0;
+    private selected: string | null = null;
 
     constructor(
         private readonly getWorkArea: () => WorkArea,
         private readonly actions: EditModeActions,
+        private readonly theme: WidgetTheme,
     ) {
         this.controller = new EditModeController({
             get workArea() {
                 return getWorkArea();
             },
-            // Allow widgets to sit close together; only actual overlap is blocked.
             gap: 0,
             snapBackOnOverlap: true,
+            onChange: (widgets) => this.render(widgets),
+            onCommit: (widgets) => actions.commit(widgets),
         });
     }
 
     enter(widgets: readonly EditableWidget[]): void {
-        this.baseline = cloneWidgets(widgets);
+        this.finishGesture(false);
         this.controller.enter(widgets);
-        this.active = true;
-        this.updateActorReactivity();
-        this.createToolbar();
-    }
-
-    exit(restoreBaseline = true): void {
-        if (restoreBaseline && this.active) {
-            this.applyPositions(this.baseline);
+        this.baseline = this.controller.snapshot();
+        if (this.overlay) {
+            this.render(widgets);
+            this.positionToolbar();
+            return;
         }
-        this.controller.exit();
-        this.active = false;
-        this.updateActorReactivity();
-        this.removeToolbar();
-        this.endDrag();
-    }
-
-    registerWidget(
-        id: string,
-        actor: WidgetActor,
-        _config: WidgetInstanceConfig,
-    ): void {
-        this.actorMap.set(id, actor);
-        if (actor instanceof St.Widget) {
-            const stActor = actor as any;
-            if (typeof stActor.connect === "function") {
-                const destroyId = stActor.connect("destroy", () => {
-                    try {
-                        this.unregisterWidget(id);
-                    } catch (err) {
-                        this.logError(
-                            `Failed to handle actor destroy for ${id}: ${String(err)}`,
-                        );
-                    }
-                });
-                this.destroySignals.set(id, destroyId);
-            }
-        }
-        if (this.active) {
-            this.makeInteractive(id, actor);
+        try {
+            this.overlay = new EditOverlay((input) =>
+                this.guarded("edit-press", () => this.beginGesture(input)),
+            );
+            this.render(widgets);
+            this.createToolbar();
+            this.connectSession();
+        } catch (error) {
+            this.exit();
+            throw error;
         }
     }
 
-    unregisterWidget(id: string): void {
-        this.disconnectWidgetSignals(id);
-        this.actorMap.delete(id);
-    }
-
-    updateWidgets(widgets: readonly EditableWidget[]): void {
-        if (this.active) {
-            this.controller.enter(widgets);
-            this.applyPositions(widgets);
+    exit(): void {
+        try {
+            this.finishGesture(false);
+            this.controller.exit();
+        } finally {
+            this.sessionSignals.disconnectAll();
+            const {overlay, toolbar} = this;
+            this.overlay = null;
+            this.toolbar = null;
+            this.logger.guard("edit-destroy-overlay", () => overlay?.destroy());
+            this.logger.guard("edit-destroy-toolbar", () => toolbar?.destroy());
+            this.baseline = [];
+            this.selected = null;
         }
     }
 
     destroy(): void {
         this.exit();
-        for (const id of this.actorMap.keys()) {
-            this.disconnectWidgetSignals(id);
-        }
-        this.actorMap.clear();
     }
 
-    private logError(message: string): void {
-        const now = Date.now();
-        if (now - this.lastLogTime > 5000) {
-            console.error(`[lumen-extension:edit-mode] ${message}`);
-            this.lastLogTime = now;
-        }
+    private connectSession(): void {
+        this.track(
+            this.sessionSignals,
+            global.stage,
+            global.stage.connect(
+                "key-press-event",
+                (_stage, event: ClutterTypes.Event) =>
+                    this.guarded("edit-key", () => this.onKey(event)),
+            ),
+        );
+        this.track(
+            this.sessionSignals,
+            Main.overview,
+            Main.overview.connect("showing", () =>
+                this.logger.guard("edit-overview", () => this.actions.close()),
+            ),
+        );
+        this.track(
+            this.sessionSignals,
+            Main.sessionMode,
+            Main.sessionMode.connect("updated", () =>
+                this.logger.guard("edit-session-lock", () => {
+                    if (Main.sessionMode.isLocked) {
+                        this.actions.close();
+                    }
+                }),
+            ),
+        );
+        this.sessionSignals.add({
+            disconnect: this.theme.subscribe(() =>
+                this.render(this.controller.snapshot()),
+            ),
+        });
     }
 
-    private updateActorReactivity(): void {
-        for (const [id, actor] of this.actorMap) {
-            if (this.active) {
-                this.makeInteractive(id, actor);
-            } else {
-                this.makeNonInteractive(id, actor);
-            }
+    private beginGesture(input: OverlayPress): boolean {
+        const widget = this.controller
+            .snapshot()
+            .find(({id}) => id === input.id);
+        if (!widget || this.gesture) {
+            return false;
         }
-    }
-
-    private makeInteractive(id: string, actor: WidgetActor): void {
-        if (!(actor instanceof St.Widget)) {
-            return;
+        this.selected = widget.id;
+        const started = input.handle
+            ? this.controller.beginResize(input.id, input.handle)
+            : this.controller.beginDrag(input.id);
+        if (!started) {
+            return false;
         }
-        const stActor = actor as any;
-        stActor.reactive = true;
-        stActor.track_hover = true;
-
-        this.disconnectWidgetSignals(id, false);
-
-        if (typeof stActor.connect === "function") {
-            const buttonId = stActor.connect(
-                "button-press-event",
-                (_actor: any, event: any) => {
+        this.gesture = {input, rect: widget.rect};
+        try {
+            const id = global.stage.connect(
+                "captured-event",
+                (_stage, event: ClutterTypes.Event) => {
                     try {
-                        return this.onButtonPress(id, actor, event);
-                    } catch (err) {
-                        this.logError(
-                            `button-press-event error: ${String(err)}`,
-                        );
-                        return Clutter.EVENT_PROPAGATE;
+                        return this.onCaptured(event);
+                    } catch (error) {
+                        this.logger.warn("edit-gesture", String(error));
+                        this.finishGesture(false);
+                        return false;
                     }
                 },
             );
-            this.buttonSignals.set(id, buttonId);
+            this.track(this.stageSignals, global.stage, id);
+        } catch (error) {
+            this.finishGesture(false);
+            throw error;
         }
+        return true;
     }
 
-    private makeNonInteractive(id: string, actor: WidgetActor): void {
-        if (!(actor instanceof St.Widget)) {
-            return;
+    private onCaptured(event: ClutterTypes.Event): boolean {
+        if (!this.gesture) {
+            return false;
         }
-        const stActor = actor as any;
-        stActor.reactive = false;
-        stActor.track_hover = false;
-        this.disconnectWidgetSignals(id, false);
-    }
-
-    private disconnectWidgetSignals(id: string, clearDestroy = true): void {
-        const actor = this.actorMap.get(id);
-        const buttonId = this.buttonSignals.get(id);
-        const destroyId = this.destroySignals.get(id);
-
-        if (actor instanceof St.Widget) {
-            const stActor = actor as any;
-            if (
-                buttonId !== undefined &&
-                typeof stActor.disconnect === "function"
-            ) {
-                try {
-                    stActor.disconnect(buttonId);
-                } catch {
-                    // Ignore disconnection errors.
-                }
-                this.buttonSignals.delete(id);
-            }
-            if (
-                clearDestroy &&
-                destroyId !== undefined &&
-                typeof stActor.disconnect === "function"
-            ) {
-                try {
-                    stActor.disconnect(destroyId);
-                } catch {
-                    // Ignore disconnection errors.
-                }
-                this.destroySignals.delete(id);
-            }
+        if (
+            event.type() === Clutter.EventType.BUTTON_RELEASE &&
+            event.get_button() === Clutter.BUTTON_PRIMARY
+        ) {
+            this.finishGesture(true);
+            return true;
         }
-    }
-
-    private onButtonPress(id: string, actor: WidgetActor, event: any): number {
-        if (event.get_button() !== Clutter.BUTTON_PRIMARY) {
-            return Clutter.EVENT_PROPAGATE;
+        if (event.type() !== Clutter.EventType.MOTION) {
+            return false;
         }
-
+        const {input, rect} = this.gesture;
         const [x, y] = event.get_coords();
-        const stActor = actor as any;
-        const actorX = stActor.x ?? 0;
-        const actorY = stActor.y ?? 0;
-
-        if (this.controller.beginDrag(id)) {
-            const widget = this.controller
-                .snapshot()
-                .find((item) => item.id === id);
-            if (!widget) {
-                return Clutter.EVENT_PROPAGATE;
-            }
-            this.dragState = {
-                id,
-                actor,
-                startX: x,
-                startY: y,
-                actorStartX: actorX,
-                actorStartY: actorY,
-                width: widget.rect.w,
-                height: widget.rect.h,
-            };
-
-            const stage = stActor.get_stage?.();
-            if (stage && typeof stage.connect === "function") {
-                this.stageRef = stage;
-                this.stageCapture = stage.connect(
-                    "captured-event",
-                    (_stage: any, evt: any) => {
-                        try {
-                            return this.onStageCaptured(evt);
-                        } catch (err) {
-                            this.logError(
-                                `stage captured-event error: ${String(err)}`,
-                            );
-                            return Clutter.EVENT_PROPAGATE;
-                        }
-                    },
-                );
-            }
-
-            return Clutter.EVENT_STOP;
+        const dx = x - input.point[0];
+        const dy = y - input.point[1];
+        if (input.handle) {
+            this.controller.moveResize(dx, dy);
+        } else {
+            this.controller.moveDrag({...rect, x: rect.x + dx, y: rect.y + dy});
         }
-
-        return Clutter.EVENT_PROPAGATE;
+        return true;
     }
 
-    private onStageCaptured(event: any): number {
-        const type = event.type();
-        if (type === Clutter.EventType.MOTION) {
-            return this.onMotion(event);
-        } else if (type === Clutter.EventType.BUTTON_RELEASE) {
-            return this.onButtonRelease(event);
-        }
-        return Clutter.EVENT_PROPAGATE;
-    }
-
-    private onMotion(event: any): number {
-        if (!this.dragState) {
-            return Clutter.EVENT_PROPAGATE;
-        }
-
-        const [x, y] = event.get_coords();
-        const deltaX = x - this.dragState.startX;
-        const deltaY = y - this.dragState.startY;
-        const newX = this.dragState.actorStartX + deltaX;
-        const newY = this.dragState.actorStartY + deltaY;
-        const newRect = {
-            x: newX,
-            y: newY,
-            w: this.dragState.width,
-            h: this.dragState.height,
-        };
-        if (this.controller.moveDrag(newRect)) {
-            this.dragState.actor.set_position(newX, newY);
-        }
-        return Clutter.EVENT_STOP;
-    }
-
-    private onButtonRelease(event: any): number {
-        if (event.get_button() !== Clutter.BUTTON_PRIMARY) {
-            return Clutter.EVENT_PROPAGATE;
-        }
-        this.endDrag();
-        return Clutter.EVENT_STOP;
-    }
-
-    private endDrag(): void {
+    private finishGesture(commit: boolean): void {
+        this.gesture = null;
         try {
-            if (
-                this.stageCapture !== null &&
-                this.stageRef &&
-                typeof this.stageRef.disconnect === "function"
-            ) {
-                try {
-                    this.stageRef.disconnect(this.stageCapture);
-                } catch {
-                    // Ignore disconnection errors.
-                }
-            }
-            if (this.dragState) {
+            if (commit) {
                 this.controller.endDrag();
+            } else {
+                this.controller.cancelGesture();
             }
         } finally {
-            this.stageCapture = null;
-            this.stageRef = null;
-            this.dragState = null;
+            this.stageSignals.disconnectAll();
         }
+    }
+
+    private onKey(event: ClutterTypes.Event): boolean {
+        const key = event.get_key_symbol();
+        if (key === Clutter.KEY_Escape) {
+            this.actions.close();
+            return true;
+        }
+        if (this.gesture) {
+            return false;
+        }
+        const shift =
+            (event.get_state() & Clutter.ModifierType.SHIFT_MASK) !== 0;
+        if (
+            key === Clutter.KEY_z &&
+            event.get_state() & Clutter.ModifierType.CONTROL_MASK
+        ) {
+            return shift ? this.controller.redo() : this.controller.undo();
+        }
+        const widget =
+            this.selected ??
+            this.controller.snapshot().find((item) => !item.locked)?.id;
+        const direction = (
+            {
+                [Clutter.KEY_Left]: "left",
+                [Clutter.KEY_Right]: "right",
+                [Clutter.KEY_Up]: "up",
+                [Clutter.KEY_Down]: "down",
+            } as const
+        )[key];
+        return widget && direction
+            ? this.controller.nudge(widget, direction, shift)
+            : false;
+    }
+
+    private render(widgets: readonly EditableWidget[]): void {
+        this.overlay?.update(widgets, this.theme.current.palette);
+        this.actions.preview(widgets);
+        const {surface, text, border} = this.theme.current.palette;
+        this.toolbar?.set_style(
+            `background-color: ${surface}; color: ${text}; border-color: ${border};`,
+        );
     }
 
     private createToolbar(): void {
-        this.removeToolbar();
         const toolbar = new St.BoxLayout({
-            orientation: Clutter.Orientation.HORIZONTAL,
             style_class: "lm-edit-toolbar",
             reactive: true,
             can_focus: true,
         });
-        const status = new St.BoxLayout({
-            orientation: Clutter.Orientation.HORIZONTAL,
-            style_class: "lm-edit-status",
-        });
-        status.add_child(
-            new St.Icon({
-                icon_name: "preferences-system-symbolic",
-                style_class: "lm-edit-status-icon",
-            }),
-        );
-        const labels = new St.BoxLayout({
-            orientation: Clutter.Orientation.VERTICAL,
-            style_class: "lm-edit-status-copy",
-        });
-        labels.add_child(
-            new St.Label({
-                text: "EDIT MODE",
-                style_class: "lm-edit-status-title",
-            }),
-        );
-        labels.add_child(
-            new St.Label({
-                text: "Drag widgets to arrange them",
-                style_class: "lm-edit-status-subtitle",
-            }),
-        );
-        status.add_child(labels);
-        toolbar.add_child(status);
-        toolbar.add_child(
-            this.createActionButton("Save layout", "lm-edit-save", () =>
-                this.saveAndClose(),
-            ),
-        );
-        toolbar.add_child(
-            this.createActionButton("Revert", "lm-edit-secondary", () =>
-                this.restoreBaseline(),
-            ),
-        );
-        toolbar.add_child(
-            this.createActionButton("Default layout", "lm-edit-secondary", () =>
-                this.applyDefaultLayout(),
-            ),
-        );
-        toolbar.add_child(
-            this.createActionButton("Cancel", "lm-edit-cancel", () =>
-                this.cancelAndClose(),
-            ),
-        );
         this.toolbar = toolbar;
-        Main.layoutManager.addChrome(toolbar, {trackFullscreen: true});
+        toolbar.add_child(
+            new St.Label({
+                text: _("Arrange widgets"),
+                y_align: Clutter.ActorAlign.CENTER,
+                x_expand: true,
+            }),
+        );
+        const add = (label: string, styleClass: string, action: () => void) => {
+            const button = new St.Button({
+                label,
+                style_class: `button lm-edit-action ${styleClass}`,
+                reactive: true,
+                can_focus: true,
+            });
+            button.connect("clicked", () =>
+                this.logger.guard("edit-toolbar", action),
+            );
+            toolbar.add_child(button);
+        };
+        add(_("Undo"), "lm-edit-undo", () => {
+            this.controller.undo();
+        });
+        add(_("Redo"), "lm-edit-redo", () => {
+            this.controller.redo();
+        });
+        add(_("Revert"), "lm-edit-secondary lm-edit-revert", () =>
+            this.restore(this.baseline),
+        );
+        add(_("Default layout"), "lm-edit-secondary lm-edit-default", () =>
+            this.restore(this.actions.defaultLayout()),
+        );
+        add(_("Cancel"), "lm-edit-cancel", () => {
+            this.restore(this.baseline);
+            this.actions.close();
+        });
+        add(_("Save layout"), "lm-edit-save", () => {
+            this.finishGesture(true);
+            this.actions.close();
+        });
+        this.render(this.controller.snapshot());
         this.positionToolbar();
+        Main.layoutManager.addChrome(toolbar, {trackFullscreen: true});
+        toolbar.grab_key_focus();
     }
 
-    private createActionButton(
-        label: string,
-        styleClass: string,
-        callback: () => void,
-    ): InstanceType<typeof St.Button> {
-        const button = new St.Button({
-            label,
-            style_class: `lm-edit-action ${styleClass}`,
-            reactive: true,
-            can_focus: true,
-        });
-        button.connect("clicked", callback);
-        return button;
+    private restore(widgets: readonly EditableWidget[]): void {
+        this.finishGesture(false);
+        this.controller.enter(widgets);
+        this.render(widgets);
+        this.actions.commit(widgets);
     }
 
     private positionToolbar(): void {
-        if (!this.toolbar) {
-            return;
-        }
-        const area = this.getWorkArea();
-        const width = Math.min(760, Math.max(520, area.w - 24));
-        this.toolbar.set_size(width, 58);
-        this.toolbar.set_position(
-            area.x + Math.max(12, (area.w - width) / 2),
-            Math.max(8, area.y + 8),
-        );
+        const {x, y, w} = this.getWorkArea();
+        const width = Math.min(700, Math.max(1, w - 20));
+        this.toolbar?.set_size(width, 48);
+        this.toolbar?.set_position(x + Math.floor((w - width) / 2), y + 8);
     }
 
-    private removeToolbar(): void {
-        if (!this.toolbar) {
-            return;
-        }
+    private track(
+        signals: Signals,
+        emitter: {disconnect(id: number): void},
+        id: number,
+    ): void {
+        signals.add({
+            disconnect: () =>
+                this.logger.guard("edit-disconnect", () =>
+                    emitter.disconnect(id),
+                ),
+        });
+    }
+
+    private guarded(key: string, handler: () => boolean): boolean {
         try {
-            Main.layoutManager.removeChrome(this.toolbar);
-        } catch {
-            // It may already have been removed during shell teardown.
-        }
-        this.toolbar.destroy();
-        this.toolbar = null;
-    }
-
-    private restoreBaseline(): void {
-        this.controller.enter(this.baseline);
-        this.applyPositions(this.baseline);
-    }
-
-    private applyDefaultLayout(): void {
-        const widgets = this.actions.defaultLayout();
-        this.controller.enter(widgets);
-        this.applyPositions(widgets);
-    }
-
-    private saveAndClose(): void {
-        const widgets = this.controller.snapshot();
-        this.finishSession();
-        this.actions.save(widgets);
-    }
-
-    private cancelAndClose(): void {
-        this.applyPositions(this.baseline);
-        this.finishSession();
-        this.actions.cancel();
-    }
-
-    private finishSession(): void {
-        this.controller.exit();
-        this.active = false;
-        this.updateActorReactivity();
-        this.removeToolbar();
-        this.endDrag();
-        this.baseline = [];
-    }
-
-    private applyPositions(widgets: readonly EditableWidget[]): void {
-        for (const widget of widgets) {
-            const actor = this.actorMap.get(widget.id) as any;
-            if (!actor) {
-                continue;
-            }
-            actor.set_position(widget.rect.x, widget.rect.y);
-            actor.set_size?.(widget.rect.w, widget.rect.h);
+            return handler();
+        } catch (error) {
+            this.logger.warn(key, String(error));
+            return false;
         }
     }
-}
-
-function cloneWidgets(widgets: readonly EditableWidget[]): EditableWidget[] {
-    return widgets.map((widget) => ({...widget, rect: {...widget.rect}}));
 }

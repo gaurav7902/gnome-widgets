@@ -129,3 +129,11 @@ export const renderSystemMetrics = (
         ];
     });
 };
+
+export function mergeSystemSnapshot(
+    current: SystemSnapshot,
+    update: SystemSnapshot,
+    metric: SystemMetric,
+): SystemSnapshot {
+    return {...current, [metric]: update[metric], timestamp: update.timestamp};
+}
