@@ -9,6 +9,25 @@ current runtime baseline uses GNOME Shell 51 in an isolated session.
 See the [website source](website/) for screenshots and an installation guide,
 or build the [GitHub Pages preview](#github-pages).
 
+## Current project status
+
+### Known issues
+
+- Widget interactions can fail when Lumen and Desktop Icons NG (DING) are
+  both enabled.
+- The space reserved for a widget in the layout can differ from the space it
+  actually covers on the desktop.
+
+### Planned Todo improvements
+
+- Move completed tasks to a separate completed section to keep active tasks in
+  focus. Keep completed tasks until the user explicitly removes them.
+- Add Edit and Remove buttons directly to each task row.
+
+Contributors are welcome to help with any of these items. Open an issue to
+discuss what you’d like to work on, or submit a pull request. See the
+[development setup](#development-setup) to get started.
+
 ## Widgets
 
 - **Clock** displays time, optional seconds and date, or configured world clocks.
